@@ -2,7 +2,7 @@ name: Benchmark suite validation
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, test/benchmark-scaffold]
     paths:
       - benchmarks/**
       - cmd/**
