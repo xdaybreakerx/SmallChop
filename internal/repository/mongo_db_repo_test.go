@@ -155,6 +155,13 @@ func TestMongoErrorContracts(t *testing.T) {
 	}
 }
 
+// A successful readiness ping passes nil through databaseError.
+func TestDatabaseErrorPreservesNil(t *testing.T) {
+	if err := databaseError(nil); err != nil {
+		t.Fatalf("databaseError(nil) = %v; want nil", err)
+	}
+}
+
 func TestSaveURLPassesCancellationToIDAllocation(t *testing.T) {
 	repo := newMockMongoRepo(t, cursorResponse())
 	ctx, cancel := context.WithCancel(context.Background())

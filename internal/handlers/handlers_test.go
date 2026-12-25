@@ -161,15 +161,18 @@ func TestShortenRejectsInvalidInputBeforeStorage(t *testing.T) {
 		})
 	}
 	h := &Handlers{}
-	for _, req := range []*http.Request{
-		httptest.NewRequest("GET", "/shorten", nil),
-		formRequest(""),
-		httptest.NewRequest("POST", "/shorten?url=https://example.com", nil),
+	for _, tc := range []struct {
+		req    *http.Request
+		status int
+	}{
+		{httptest.NewRequest("GET", "/shorten", nil), 405},
+		{formRequest(""), 400},
+		{httptest.NewRequest("POST", "/shorten?url=https://example.com", nil), 400},
 	} {
 		w := httptest.NewRecorder()
-		h.ShortenURLHandler(w, req)
-		if w.Code != 400 && w.Code != 405 {
-			t.Fatalf("unexpected status: %d", w.Code)
+		h.ShortenURLHandler(w, tc.req)
+		if w.Code != tc.status {
+			t.Fatalf("%s %s: status %d, want %d", tc.req.Method, tc.req.URL, w.Code, tc.status)
 		}
 	}
 }
