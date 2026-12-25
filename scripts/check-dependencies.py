@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise P2 in a fresh, self-cleaning Compose project (Compose 2.24.4+)."""
+"""Exercise dependency failures in a fresh, self-cleaning Compose project (Compose 2.24.4+)."""
 import json
 from pathlib import Path
 import re

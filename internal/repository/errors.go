@@ -15,9 +15,6 @@ var (
 
 // Keep driver errors at the repository boundary, preserving their causes for diagnostics.
 func databaseError(err error) error {
-	if err == nil {
-		return nil
-	}
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return fmt.Errorf("%w: %w", ErrNotFound, err)
 	}

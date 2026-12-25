@@ -32,7 +32,6 @@ type Handlers struct {
 	MongoRepo     URLStore
 	RedisRepo     URLCache
 	Template      *template.Template
-	TemplatePath  string
 	PublicBaseURL string
 }
 
@@ -52,7 +51,6 @@ func NewHandlers(mongoRepo URLStore, redisRepo URLCache, publicBaseURL string, t
 		MongoRepo:     mongoRepo,
 		RedisRepo:     redisRepo,
 		Template:      tmpl,
-		TemplatePath:  templatePath,
 		PublicBaseURL: publicBaseURL,
 	}, nil
 }

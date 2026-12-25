@@ -23,13 +23,11 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeouts.Startup)
 
-	// MongoDB setup
 	mongoRepo, err := repository.NewMongoRepo(ctx)
 	cancel()
 	if err != nil {
 		log.Fatalf("Could not connect to MongoDB: %v", err)
 	}
-	fmt.Println("Connected to MongoDB!")
 
 	// Redis is optional; keep the client so later requests can recover automatically.
 	redisRepo := repository.NewRedisRepo(cfg.Timeouts.Cache)
@@ -49,16 +47,13 @@ func main() {
 		}
 	}()
 
-	// Initialize Handlers
 	handlers, err := handlers.NewHandlers(mongoRepo, redisRepo, cfg.PublicBaseURL, cfg.Timeouts)
 	if err != nil {
 		log.Fatalf("Failed to initialize handlers: %v", err)
 	}
 
-	// Register Routes
 	mux := routes.NewMux(handlers, cfg)
 
-	// Server Setup
 	srv := &http.Server{
 		Addr:              ":8080",
 		Handler:           mux,
