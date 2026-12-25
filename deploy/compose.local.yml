@@ -52,7 +52,7 @@ services:
       retries: 30
 
   mongo:
-    image: mongo:9.0.2
+    image: mongo:9.0.9
     env_file: .env.local
     volumes:
       - mongo-data:/data/db
