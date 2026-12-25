@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"gochop-it/internal/utils"
 )
 
 type RatePolicy struct {
@@ -48,14 +50,8 @@ func load(getenv func(string) string) (Config, error) {
 		base.Fragment != "" || strings.Contains(getenv("PUBLIC_BASE_URL"), "#") {
 		return cfg, fmt.Errorf("PUBLIC_BASE_URL must be an absolute HTTP(S) origin without credentials, query, fragment, or path prefix")
 	}
-	if port := base.Port(); port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return cfg, fmt.Errorf("PUBLIC_BASE_URL has an invalid port")
-		}
-	}
-	if strings.HasSuffix(base.Host, ":") {
-		return cfg, fmt.Errorf("PUBLIC_BASE_URL has an empty port")
+	if err := utils.CheckPort(base); err != nil {
+		return cfg, fmt.Errorf("PUBLIC_BASE_URL has an %w", err)
 	}
 	cfg.PublicBaseURL = strings.TrimSuffix(base.String(), "/")
 	if raw := getenv("TRUSTED_PROXY_IPS"); raw != "" {

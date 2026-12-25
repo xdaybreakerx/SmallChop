@@ -22,28 +22,23 @@ type MongoRepo struct {
 
 // URL struct represents a URL document in MongoDB
 type URL struct {
-	ID          int64     `bson:"_id,omitempty"`
-	CreatedAt   time.Time `bson:"createdAt"`
-	LongURL     string    `bson:"longURL"`
-	AccessCount int       `bson:"accessCount,omitempty"` // Legacy values are retained but no longer updated.
+	ID        int64     `bson:"_id,omitempty"`
+	CreatedAt time.Time `bson:"createdAt"`
+	LongURL   string    `bson:"longURL"`
 }
 
 // NewMongoRepo creates a new instance of MongoRepo and establishes the connection
 func NewMongoRepo(ctx context.Context) (*MongoRepo, error) {
-	// Fetch MongoDB credentials and URI from environment variables
 	mongoURI := "mongodb://" + os.Getenv("MONGO_APP_USERNAME") + ":" +
 		os.Getenv("MONGO_APP_PASSWORD") + "@mongo:27017/" + os.Getenv("MONGO_DB_NAME")
 
-	// Set MongoDB connection options
 	clientOptions := options.Client().ApplyURI(mongoURI)
 
-	// Connect to MongoDB
 	client, err := mongo.Connect(clientOptions)
 	if err != nil {
 		return nil, err
 	}
 
-	// Ping the MongoDB server to verify connection
 	if err := client.Ping(ctx, nil); err != nil {
 		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
@@ -53,18 +48,13 @@ func NewMongoRepo(ctx context.Context) (*MongoRepo, error) {
 
 	log.Println("Connected to MongoDB with RBAC credentials!")
 
-	// Initialize the collection
 	collection := client.Database(os.Getenv("MONGO_DB_NAME")).Collection("urls")
 
 	repo := &MongoRepo{
-		Client:        client,
-		Collection:    collection,
-		GetNextIDFunc: nil,
+		Client:     client,
+		Collection: collection,
 	}
-
-	if repo.GetNextIDFunc == nil {
-		repo.GetNextIDFunc = repo.GetNextID
-	}
+	repo.GetNextIDFunc = repo.GetNextID
 
 	return repo, nil
 }
@@ -73,24 +63,20 @@ func NewMongoRepo(ctx context.Context) (*MongoRepo, error) {
 func (repo *MongoRepo) SaveURL(ctx context.Context, longURL string) (string, error) {
 	log.Println("Checking for an existing URL mapping")
 
-	// Sanitize the URL
 	sanitizedURL, err := utils.SanitizeURL(longURL)
 	if err != nil {
 		return "", err
 	}
 
-	// Check if the long URL already exists
 	existingURL, err := repo.FindURLByLongURL(ctx, sanitizedURL)
 	if err != nil {
 		return "", err
 	}
 	if existingURL != nil {
-		// Return existing short code
 		shortCode := utils.Encode(existingURL.ID)
 		return shortCode, nil
 	}
 
-	// Generate a new ID and encode it
 	id, err := repo.GetNextIDFunc(ctx, "url_counter")
 	if err != nil {
 		return "", err
@@ -103,7 +89,6 @@ func (repo *MongoRepo) SaveURL(ctx context.Context, longURL string) (string, err
 		LongURL:   sanitizedURL,
 	}
 
-	// Insert the new URL document
 	_, err = repo.Collection.InsertOne(ctx, urlDoc)
 	if err != nil {
 		log.Printf("Error while saving URL: %v\n", err)
@@ -112,17 +97,6 @@ func (repo *MongoRepo) SaveURL(ctx context.Context, longURL string) (string, err
 
 	log.Printf("Saved URL mapping with code %s", shortCode)
 	return shortCode, nil
-}
-
-// FindURL retrieves a URL document based on the short URL
-func (repo *MongoRepo) FindURL(ctx context.Context, shortURL string) (URL, error) {
-	var urlDoc URL
-	err := repo.Collection.FindOne(ctx, bson.M{"shortURL": shortURL}).Decode(&urlDoc)
-	if err != nil {
-		return URL{}, databaseError(err)
-	}
-
-	return urlDoc, nil
 }
 
 // FindURLByLongURL checks if the long URL already exists in the database and returns the corresponding short URL if found
