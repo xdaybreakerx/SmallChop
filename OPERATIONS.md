@@ -12,6 +12,10 @@ The Compose application has two HTTP listeners. Caddy forwards application traff
 
 Health endpoints also accept HEAD and return `Cache-Control: no-store`. Other methods return 405. Redis is optional: its failure does not make readiness false. MongoDB is required for creation and cold redirects. A previously cached redirect can succeed even when aggregate readiness is 503. Local Compose checks liveness; Docker's health status does not claim database readiness. MongoDB is still required at app startup. Avoid restarting a healthy app solely because a dependency is unavailable.
 
+The production Caddyfile returns 404 for `/readyz` because each request pings MongoDB and is not rate limited. Probe `http://app:8080/readyz` from the backend network instead. `/livez` stays public, and local Caddy forwards both.
+
+If required MongoDB startup fails, the app logs a fixed `reason` and exits: `authentication`, `dns`, `connection`, `timeout`, `invalid_configuration` or `unknown`. Raw driver errors are omitted because they can contain the connection string.
+
 With the local stack running:
 
 ```sh
