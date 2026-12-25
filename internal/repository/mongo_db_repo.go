@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"os"
 	"time"
 
@@ -39,7 +40,7 @@ func NewMongoRepo(ctx context.Context) (*MongoRepo, error) {
 	// Connect to MongoDB
 	client, err := mongo.Connect(clientOptions)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(errInvalidConnection, err)
 	}
 
 	// Ping the MongoDB server to verify connection

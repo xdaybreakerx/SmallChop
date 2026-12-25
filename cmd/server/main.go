@@ -37,7 +37,7 @@ func run() error {
 	mongoRepo, err := repository.NewMongoRepo(ctx)
 	cancel()
 	if err != nil {
-		logger.Error("required MongoDB startup failed")
+		logger.Error("required MongoDB startup failed", "reason", repository.StartupFailureReason(err))
 		return err
 	}
 	logger.Info("MongoDB connected")
