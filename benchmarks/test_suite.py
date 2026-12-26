@@ -127,7 +127,7 @@ class IsolationTests(unittest.TestCase):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
                 work = Path(temporary)
                 from argparse import Namespace
-                args = Namespace(project="smallchop-local-benchmark", rates=[20], dataset=64)
+                args = Namespace(ingress="caddy", caddy_cpus=1, project="smallchop-local-benchmark", rates=[20], dataset=64)
                 stack = Stack(args, work, work)
                 responses = ["5.5.1"] + [""] * index + ["existing-resource"]
                 with patch.object(stack, "run", side_effect=responses), patch.object(stack, "compose") as compose:

@@ -18,5 +18,5 @@ services:
     cpus: 1.0
     mem_limit: 256m
   caddy:
-    cpus: 1.0
+    cpus: ${BENCH_CADDY_CPUS:-1}
     mem_limit: 256m

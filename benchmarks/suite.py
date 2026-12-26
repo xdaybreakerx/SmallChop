@@ -90,6 +90,8 @@ class Stack:
         self.prefix = ["docker", "compose", "--project-directory", str(ROOT),
                        "--env-file", str(self.env_file), "--project-name", args.project,
                        "-f", "deploy/compose.local.yml", "-f", "benchmarks/compose.yml"]
+        if args.ingress == "direct":
+            self.prefix.extend(["-f", "benchmarks/direct.yml"])
         self.log = (output / "lifecycle.log").open("w")
         self.started = False
         # Never inherit Compose selectors or interpolation from the user's shell.
@@ -111,7 +113,8 @@ class Stack:
 
     def configure(self, mode):
         settings = (ROOT / "deploy/env/local.env.example").read_text()
-        values = {"LOCAL_HTTP_PORT": str(self.port), "LOCAL_PROXY_SUBNET": "172.30.83.0/29",
+        values = {"BENCH_CADDY_CPUS": str(self.args.caddy_cpus or 1),
+                  "LOCAL_HTTP_PORT": str(self.port), "LOCAL_PROXY_SUBNET": "172.30.83.0/29",
                   "LOCAL_PROXY_IP": "172.30.83.2", "LOCAL_APP_PROXY_IP": "172.30.83.3",
                   "REDIRECT_RATE_PER_SECOND": str(max(max(self.args.rates) * 10, self.args.dataset * 2)),
                   "REDIRECT_RATE_BURST": str(max(max(self.args.rates) * 10, self.args.dataset * 2)),
@@ -199,12 +202,17 @@ class Stack:
 
     def identities(self):
         result = {}
-        for service in ("app", "mongo", "redis", "caddy"):
+        cpus = dict(app=1, mongo=1, redis=1)
+        if self.args.ingress == "caddy":
+            cpus["caddy"] = self.args.caddy_cpus
+        for service, expected in cpus.items():
             container = self.compose("ps", "-q", service)
             # Inspect only selected non-sensitive fields, never archive environment credentials.
             image = self.run(["docker", "inspect", "--format", '{{.Image}}', container])
             limits = json.loads(self.run(["docker", "inspect", "--format",
                                          '{"NanoCpus":{{.HostConfig.NanoCpus}},"Memory":{{.HostConfig.Memory}}}', container]))
+            if limits["NanoCpus"] != expected * 10**9:
+                raise RuntimeError(f"Unexpected CPU limit for {service}")
             result[service] = dict(container_id=container, image_id=image,
                                    nano_cpus=limits["NanoCpus"], memory_bytes=limits["Memory"])
         return result
@@ -266,7 +274,14 @@ def main():
     parser.add_argument("--timeout-ms", type=positive, default=3000)
     parser.add_argument("--project", default="smallchop-local-benchmark")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--ingress", choices=["caddy", "direct"], default="caddy")
+    parser.add_argument("--caddy-cpus", type=int, choices=[1, 2])
+    parser.add_argument("--mode", choices=["both", "mongo-only", "mongo-redis"], default="both")
     args = parser.parse_args()
+    if args.ingress == "direct" and args.caddy_cpus is not None:
+        parser.error("--caddy-cpus requires Caddy ingress")
+    if args.ingress == "caddy" and args.caddy_cpus is None:
+        args.caddy_cpus = 1
     if not re.fullmatch(r"smallchop-local-benchmark(?:-[a-z0-9-]+)?", args.project):
         parser.error("project must be smallchop-local-benchmark or use its hyphenated suffix")
     args.rates = args.rates or ([20, 40] if args.check else [100, 500, 1000])
@@ -285,8 +300,10 @@ def main():
     rows = fixtures(args.dataset)
     fixture_file = output / "fixtures.json"
     fixture_file.write_text(json.dumps(rows, indent=2) + "\n")
-    config = {key: getattr(args, key) for key in ("rates", "duration", "warmup", "repetitions", "dataset", "vus", "timeout_ms", "check", "project")}
-    suite = dict(schema_version=2, config=config, plan=plan(args.rates, args.repetitions), measurements=[],
+    config = {key: getattr(args, key) for key in ("rates", "duration", "warmup", "repetitions", "dataset", "vus", "timeout_ms", "check", "project", "ingress", "caddy_cpus", "mode")}
+    schedule = [p for p in plan(args.rates, args.repetitions)
+                if args.mode == "both" or p["mode"] == args.mode]
+    suite = dict(schema_version=3, config=config, plan=schedule, measurements=[],
                  backend_method="Mongo urls collection reads minus calibrated snapshot read; Redis instance GET/SET/hits/misses",
                  source_revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
                  source_dirty=bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True)),
@@ -322,7 +339,11 @@ def main():
                 if key_count != (len(rows) if mode == "mongo-redis" else 0):
                     raise RuntimeError("Warm-up cache population contradicts configured mode")
                 # Retain failing high-load warm-ups too; the measured point will remain unqualified.
-                warmup_exit = workload(args, stack, fixture_file, output / (label + "-warmup"), label + "-warmup", args.warmup)
+                warm_dir = output / (label + "-warmup")
+                warmup_exit = workload(args, stack, fixture_file, warm_dir, label + "-warmup", args.warmup,
+                                       [info["container_id"] for info in stack.identities().values()])
+                warm_metrics = json.loads((warm_dir / "summary.json").read_text())["metrics"]
+                warm_drops = warm_metrics.get("dropped_iterations", {}).get("values", {}).get("count", 0)
                 identities = stack.identities()
                 if identities["app"]["image_id"] != suite["images_and_limits"]["app"]["image_id"]:
                     raise RuntimeError("Application image changed during the experiment")
@@ -338,7 +359,8 @@ def main():
                 app_logs = stack.run(["docker", "logs", "--timestamps", identities["app"]["container_id"]], combined=True)
                 (directory / "app.log").write_text(app_logs + "\n")
                 observation = qualify(directory, mode, before, after)
-                if warmup_exit:
+                observation.update(warmup_exit=warmup_exit, warmup_dropped_iterations=warm_drops)
+                if warmup_exit or warm_drops:
                     observation["qualified"] = False
                     observation["reasons"].append("offered-rate warm-up thresholds failed")
                 (directory / "application.json").write_text(json.dumps(dict(config=app_settings, identities=identities), indent=2) + "\n")

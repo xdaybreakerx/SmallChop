@@ -1,0 +1,7 @@
+# Keep the same loopback origin while excluding Caddy from Compose startup.
+services:
+  caddy:
+    profiles: [proxy]
+  app:
+    ports:
+      - "127.0.0.1:${LOCAL_HTTP_PORT:?benchmark port required}:8080"

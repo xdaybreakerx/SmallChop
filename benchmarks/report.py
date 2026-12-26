@@ -60,9 +60,13 @@ def write_report(output):
     def key(point):
         return point["rate"], point["mode"], point["repetition"]
     complete = len(points) == len(suite["plan"]) and {key(p) for p in points} == {key(p) for p in suite["plan"]}
+    config = suite["config"]
+    ingress = config.get("ingress", "caddy")
+    path = "direct Go" if ingress == "direct" else f"Caddy ({config.get('caddy_cpus', 1)} CPU)"
+    modes = sorted({p["mode"] for p in suite["plan"]})
     groups = []
     for rate in suite["config"]["rates"]:
-        for mode in ("mongo-only", "mongo-redis"):
+        for mode in modes:
             runs = [p for p in points if p["rate"] == rate and p["mode"] == mode]
             valid = [p for p in runs if p["qualified"]]
             qualified = (len(valid) == suite["config"]["repetitions"]
@@ -77,7 +81,7 @@ def write_report(output):
     comparisons = []
     for rate in suite["config"]["rates"]:
         pair = [g for g in groups if g["rate"] == rate]
-        if all(g["qualified"] for g in pair):
+        if len(pair) == 2 and all(g["qualified"] for g in pair):
             changes = []
             for repetition in range(1, suite["config"]["repetitions"] + 1):
                 baseline = next(p for p in points if p["rate"] == rate and p["repetition"] == repetition and p["mode"] == "mongo-only")
@@ -86,17 +90,17 @@ def write_report(output):
                 if base_p95 > 0:
                     changes.append(100 * (base_p95 - cached["latency_ms"]["p(95)"]) / base_p95)
             comparisons.append(dict(rate=rate, median_paired_p95_reduction_percent=median(changes) if changes else None))
-    result = dict(schema_version=1, complete=complete,
+    result = dict(schema_version=2, config=config, complete=complete,
                   qualified=complete and all(p["qualified"] for p in points) and not suite.get("error")
                   and not suite.get("cleanup", "").startswith("FAILED"),
                   groups=groups, comparisons=comparisons,
                   highest_fully_qualified_tested_rate={mode: max(
                       (g["rate"] for g in groups if g["mode"] == mode and g["qualified"]), default=None)
-                      for mode in ("mongo-only", "mongo-redis")})
+                      for mode in modes})
     (output / "comparison.json").write_text(json.dumps(result, indent=2) + "\n")
     lines = ["# Local redirect benchmark comparison", "",
              f"Complete: {complete}. All points qualified: {result['qualified']}.", "",
-             "Warm MongoDB in both modes; warmed Redis in the cached mode. Uniform, deterministic access.",
+             f"Ingress: {path}. Uniform, deterministic access. Redis is warmed when enabled.",
              "Latencies are HTTP request duration for validated 308 responses. Values below are medians of run p95s, not pooled percentiles.", "",
              "| Offered RPS | Mode | Qualified runs | Median run p95 (ms) | Run p95 range (ms) | Median successful RPS |",
              "| --- | --- | --- | --- | --- | --- |"]
@@ -106,6 +110,12 @@ def write_report(output):
         lines.append(f"| {group['rate']} | {group['mode']} | {group['valid_runs']}/{suite['config']['repetitions']} | "
                      f"{number('median_run_p95_ms')} | {number('min_run_p95_ms')}–{number('max_run_p95_ms')} | "
                      f"{number('median_successful_rps')} |")
+    if points and "warmup_dropped_iterations" in points[0]:
+        lines += ["", "| Run | Warm-up drops | Measurement drops | Outcome |", "| --- | --- | --- | --- |"]
+        for point in points:
+            outcome = "pass" if point["qualified"] else ", ".join(point["reasons"])
+            lines.append(f"| {point['directory']} | {point['warmup_dropped_iterations']} | "
+                         f"{point['dropped_iterations']} | {outcome} |")
     lines += ["", "Paired p95 reductions are reported only where every repetition in both modes qualifies. Positive means lower cached latency; negative means higher."]
     for comparison in comparisons:
         change = comparison["median_paired_p95_reduction_percent"]
