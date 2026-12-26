@@ -43,15 +43,23 @@ ingress, `172.30.83.0/29` for the proxy network, and a dedicated Mongo volume. D
 project: `smallchop-local-benchmark`; existing resources are refused. A local lock
 prevents two runs sharing that project. Only newly created project resources are
 removed in cleanup, including after failures. Run one suite at a time per Docker
-engine; the fixed proxy subnet must not overlap another Docker/VPN network. The app
-and databases have no published ports.
+engine; the fixed proxy subnet must not overlap another Docker/VPN network. By default only Caddy publishes a loopback port.
+With `--ingress direct`, [the direct override](direct.yml) excludes Caddy and
+publishes the same loopback binding on Go. Neither mode publishes database ports.
 
-The [Compose override](compose.yml) fixes each service at one CPU; memory limits are
+The [Compose override](compose.yml) defaults each service to one CPU; memory limits are
 512 MiB app, 1 GiB MongoDB, 256 MiB Redis and 256 MiB Caddy. MongoDB's WiredTiger cache
 is 0.25 GiB; Redis's maxmemory is 128 MiB with no eviction. Both modes keep Redis
 running. Benchmark-only redirect rate/burst are the greater of 10× the largest offered
 rate and 2× the dataset size, recorded in each point's effective app configuration.
 Normal application limiter defaults stay unchanged.
+
+Use `--caddy-cpus 2` to raise just the proxy limit. The default is 1.
+Direct ingress rejects this option. The suite checks Docker CPU limits at startup
+and for every measured point. Use `--mode mongo-only` or `--mode mongo-redis`
+to isolate one backend. The default `both` alternates order and enables paired
+comparisons. See [Dione qualification runs](qualification.md) for matched commands,
+failure interpretation and limits on the conclusions.
 
 Customize a rate sweep or longer measurements:
 
@@ -61,7 +69,7 @@ python3 benchmarks/suite.py --k6 /path/to/k6 \
   --repetitions 3 --dataset 1000 --vus 200
 ```
 
-`--vus` is a fixed generator budget, default 100. Failed warm-ups/measurement points
+`--vus` is a fixed generator budget, default 100. The report separates warm-up and measurement drops. Each phase starts a new k6 process and collects its own container samples. Failed warm-ups/measurement points
 remain in the evidence and do not qualify for comparisons. An error after stack
 startup begins stops the suite and still writes an incomplete report. Exit zero means all planned
 points qualified; nonzero means failed/incomplete evidence, not necessarily a broken

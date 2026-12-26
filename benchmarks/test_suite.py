@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from report import qualify, write_report
-from suite import fixtures, plan, Stack, SuiteLock, workload
+from suite import main, fixtures, plan, Stack, SuiteLock, workload
 
 
 class QualificationTests(unittest.TestCase):
@@ -43,6 +43,13 @@ class QualificationTests(unittest.TestCase):
         self.assertEqual(cached["cache_hit_ratio"], 1)
         self.assertFalse(self.evaluate()["qualified"])
 
+    def test_dropped_work_is_not_an_http_failure(self):
+        self.run["exit_code"] = 99
+        self.metrics["dropped_iterations"]["values"]["count"] = 1
+        result = self.evaluate()
+        self.assertFalse(result["qualified"])
+        self.assertEqual(result["reasons"], ["k6 exited with status 99", "generator dropped iterations"])
+
     def test_fast_errors_cannot_qualify(self):
         self.metrics["successful_redirects"]["values"]["count"] = 0
         self.metrics["valid_redirects"]["values"]["rate"] = 0
@@ -68,6 +75,46 @@ class QualificationTests(unittest.TestCase):
         self.assertTrue(self.evaluate("mongo-redis")["qualified"])
         self.after["mongo_collection_reads"] += 1  # Extra read of the actual URL collection still fails.
         self.assertFalse(self.evaluate("mongo-redis")["qualified"])
+
+    def test_single_mode_report_keeps_warmup_failures_separate(self):
+        point = self.evaluate()
+        point.update(rate=10, repetition=1, directory="direct", warmup_dropped_iterations=2,
+                     qualified=False, reasons=["offered-rate warm-up thresholds failed"])
+        suite = dict(config=dict(rates=[10], repetitions=1, ingress="direct"),
+                     plan=[dict(rate=10, repetition=1, mode="mongo-only")], measurements=[point])
+        (self.output / "suite.json").write_text(json.dumps(suite))
+        result = write_report(self.output)
+        self.assertTrue(result["complete"])
+        self.assertFalse(result["qualified"])
+        self.assertIn("direct | 2 | 0 | offered-rate", (self.output / "comparison.md").read_text())
+        point.update(qualified=True, reasons=[], warmup_dropped_iterations=0)
+        (self.output / "suite.json").write_text(json.dumps(suite))
+        result = write_report(self.output)
+        self.assertTrue(result["qualified"])
+        self.assertEqual(result["comparisons"], [])
+        self.assertEqual(result["highest_fully_qualified_tested_rate"], {"mongo-only": 10})
+
+    def test_invalid_ingress_options_fail_before_startup(self):
+        for options in (["--ingress", "direct", "--caddy-cpus", "2"], ["--caddy-cpus", "0"],
+                        ["--ingress", "public"], ["--mode", "invalid"]):
+            with self.subTest(options=options), patch("sys.argv", ["suite", *options]), patch("sys.stderr"):
+                with self.assertRaises(SystemExit) as error:
+                    main()
+                self.assertEqual(error.exception.code, 2)
+
+    def test_direct_omits_proxy_and_rejects_wrong_cpu_limit(self):
+        from argparse import Namespace
+        args = Namespace(ingress="direct", caddy_cpus=None, project="smallchop-local-benchmark")
+        stack = Stack(args, self.output, self.output)
+        self.addCleanup(stack.log.close)
+        self.assertIn("benchmarks/direct.yml", stack.prefix)
+        stack.compose = Mock(return_value="container")
+        limits = json.dumps(dict(NanoCpus=10**9, Memory=100))
+        stack.run = Mock(side_effect=["image", limits] * 3)
+        self.assertEqual(set(stack.identities()), {"app", "mongo", "redis"})
+        stack.run = Mock(side_effect=["image", json.dumps(dict(NanoCpus=0, Memory=100))])
+        with self.assertRaisesRegex(RuntimeError, "CPU limit"):
+            stack.identities()
 
     def test_incomplete_or_invalid_pairs_do_not_report_improvement(self):
         point = self.evaluate()

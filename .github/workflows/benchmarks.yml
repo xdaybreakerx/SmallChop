@@ -54,6 +54,10 @@ jobs:
         run: python3 benchmarks/check-harness.py --output benchmarks/results/harness
       - name: Check the application in both backend modes
         run: python3 benchmarks/suite.py --check --output benchmarks/results/integration
+      - name: Verify direct and two-CPU ingress configurations
+        run: |
+          python3 benchmarks/suite.py --check --ingress direct --mode mongo-redis --rates 20 --repetitions 1 --output benchmarks/results/direct
+          python3 benchmarks/suite.py --check --caddy-cpus 2 --rates 20 --repetitions 1 --output benchmarks/results/two-cpus
       - name: Upload benchmark validation evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

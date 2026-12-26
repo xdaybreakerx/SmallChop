@@ -23,7 +23,9 @@ def qualify(directory, mode, before, after):
     # Each suite calibrates that behavior before load and archives the raw counts.
     delta["mongo_reads"] = after["mongo_collection_reads"] - before["mongo_collection_reads"] - 1
     reasons = []
-    if (run["exit_code"] != 0 or requests <= 0 or successes != requests
+    if run["exit_code"] != 0:
+        reasons.append(f"k6 exited with status {run['exit_code']}")
+    if (requests <= 0 or successes != requests
             or value("valid_redirects", "rate") != 1 or value("http_req_failed", "rate") != 0):
         reasons.append("redirect correctness/HTTP threshold failed")
     if value("dropped_iterations", "count") != 0:
