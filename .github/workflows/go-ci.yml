@@ -52,6 +52,15 @@ jobs:
             - name: Test verification scripts
               run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
 
+            - name: Test documented PromQL with a pinned promtool
+              run: |
+                  version=3.13.7
+                  archive="prometheus-${version}.linux-amd64.tar.gz"
+                  curl --fail --location --retry 3 --output "$RUNNER_TEMP/$archive" "https://github.com/prometheus/prometheus/releases/download/v${version}/${archive}"
+                  echo "69b8fa6c5edd912da5f5ad1d8a89520c325cd859a0838b30bf98621e593dac89  $RUNNER_TEMP/$archive" | sha256sum --check
+                  tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+                  "$RUNNER_TEMP/prometheus-${version}.linux-amd64/promtool" test rules scripts/testdata/error-ratio.test.yml
+
             - name: Run tests
               run: |
                   go test -race -coverprofile=coverage.out ./...

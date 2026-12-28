@@ -51,14 +51,61 @@ sum(rate(smallchop_cache_reads_total{outcome="hit"}[5m]))
 # Redis operation failures, separately from successful HTTP fallback.
 sum by (operation) (rate(smallchop_dependency_failures_total{dependency="redis"}[5m]))
 
-# HTTP server-error fraction for application routes.
-sum(rate(smallchop_http_requests_total{route=~"/|/shorten|/r/\\{code\\}",status_class="5xx"}[5m]))
-/ sum(rate(smallchop_http_requests_total{route=~"/|/shorten|/r/\\{code\\}"}[5m]))
-
 # Estimated redirect p95 from histogram buckets, in seconds.
 histogram_quantile(0.95,
   sum by (le) (rate(smallchop_http_request_duration_seconds_bucket{route="/r/{code}"}[5m])))
 ```
+
+### HTTP server-error ratio
+
+The fraction of application-route requests answered with 5xx:
+
+```promql
+(
+  sum(rate(smallchop_http_requests_total{route=~"/|/shorten|/r/\\{code\\}",status_class="5xx"}[5m]))
+  or vector(0)
+)
+/ sum(rate(smallchop_http_requests_total{route=~"/|/shorten|/r/\\{code\\}"}[5m]))
+```
+
+A counter series exists only after its first request, so healthy traffic has no 5xx series. `or vector(0)` fills that empty numerator. It is deliberately absent from the denominator, so missing telemetry does not read as a zero error rate.
+
+| Situation | Result |
+| --- | --- |
+| Traffic, no 5xx series | `0` |
+| Traffic with errors | 5xx share of the same routes |
+| Application restart | `rate` handles the counter reset; see the first limit below |
+| Series present, no requests in the window | `NaN` (undefined) |
+| Scrape unavailable | Older samples still answer until they leave the 5-minute window; then empty |
+| Target never scraped or not configured | Empty |
+
+Because a failed scrape can leave a healthy-looking ratio for several minutes, check scrape health separately. Substitute your collector's job name:
+
+```promql
+# The configured target cannot be scraped.
+up{job="smallchop"} == 0
+
+# No such target exists, for example after a discovery or configuration error.
+absent(up{job="smallchop"})
+```
+
+Limits of these class-based counters as an availability measure:
+
+- `rate` cannot see increments that happened before a series was first scraped. The first 5xx after each process start creates its series, so it is missed, and a single isolated error can read as `0`.
+- Only requests the app completes are counted. Caddy 502s while the app is down, TLS or network failures, and requests lost when the process exits are invisible.
+- `5xx` does not separate 500 from 503, and a caller that gave up can still be recorded as 503.
+- `4xx`, including 429 rate limiting, stays in the denominator and is not counted as an error.
+- A successful Mongo fallback after a Redis failure is a success here; see the dependency counters.
+
+The [promtool cases](scripts/testdata/error-ratio.test.yml) cover each row above:
+
+```sh
+promtool test rules scripts/testdata/error-ratio.test.yml
+```
+
+They evaluate synthetic series; they are not evidence from a running collector.
+
+### Histogram estimates
 
 The histogram has finite buckets; its estimated p95 differs from individual request samples collected by k6. No Prometheus server or dashboard is required by this repository. Metrics listener access depends on the deployment's network boundary; it has no application authentication and should remain unpublished.
 

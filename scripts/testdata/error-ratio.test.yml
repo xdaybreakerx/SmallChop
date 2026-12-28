@@ -1,0 +1,114 @@
+# promtool test rules scripts/testdata/error-ratio.test.yml
+rule_files: [error-ratio.rules.yml]
+evaluation_interval: 1m
+
+tests:
+  - name: healthy traffic with no error series is zero
+    interval: 1m
+    input_series:
+      - series: 'smallchop_http_requests_total{route="/r/{code}",method="GET",status_class="3xx"}'
+        values: '0+60x10'
+      # Readiness failures are outside the application routes.
+      - series: 'smallchop_http_requests_total{route="/readyz",method="GET",status_class="5xx"}'
+        values: '0+6x10'
+    promql_expr_test:
+      - expr: smallchop:http_error_ratio:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: smallchop:http_error_ratio:rate5m
+            value: 0
+
+  - name: errors are divided by the same routes
+    interval: 1m
+    input_series:
+      - series: 'smallchop_http_requests_total{route="/r/{code}",method="GET",status_class="3xx"}'
+        values: '0+30x10'
+      - series: 'smallchop_http_requests_total{route="/shorten",method="POST",status_class="5xx"}'
+        values: '0+10x10'
+      - series: 'smallchop_http_requests_total{route="unmatched",method="GET",status_class="4xx"}'
+        values: '0+500x10'
+      - series: 'smallchop_http_requests_total{route="/livez",method="GET",status_class="2xx"}'
+        values: '0+500x10'
+    promql_expr_test:
+      - expr: smallchop:http_error_ratio:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: smallchop:http_error_ratio:rate5m
+            value: 0.25
+
+  - name: a restart resets counters without producing a negative or inflated ratio
+    interval: 1m
+    input_series:
+      - series: 'smallchop_http_requests_total{route="/r/{code}",method="GET",status_class="3xx"}'
+        values: '0+30x5 30+30x4'
+      - series: 'smallchop_http_requests_total{route="/r/{code}",method="GET",status_class="5xx"}'
+        values: '0+10x5 10+10x4'
+    promql_expr_test:
+      - expr: smallchop:http_error_ratio:rate5m
+        eval_time: 8m
+        exp_samples:
+          - labels: smallchop:http_error_ratio:rate5m
+            value: 0.25
+
+  - name: an error series first scraped after a restart is missed until it grows
+    interval: 1m
+    input_series:
+      - series: 'smallchop_http_requests_total{route="/r/{code}",method="GET",status_class="3xx"}'
+        values: '0+90x10'
+      # Created lazily with its first error already counted, then unchanged.
+      - series: 'smallchop_http_requests_total{route="/r/{code}",method="GET",status_class="5xx"}'
+        values: '_x6 1x4'
+    promql_expr_test:
+      - expr: smallchop:http_error_ratio:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: smallchop:http_error_ratio:rate5m
+            value: 0
+
+  - name: no traffic is undefined rather than zero
+    interval: 1m
+    input_series:
+      - series: 'smallchop_http_requests_total{route="/r/{code}",method="GET",status_class="3xx"}'
+        values: '100x10'
+    promql_expr_test:
+      # promtool cannot match NaN directly; only NaN differs from itself.
+      - expr: smallchop:http_error_ratio:rate5m != bool smallchop:http_error_ratio:rate5m
+        eval_time: 10m
+        exp_samples:
+          - value: 1
+
+  - name: an unavailable scrape is visible in scrape health, then the ratio is absent
+    interval: 1m
+    input_series:
+      - series: 'up{job="smallchop"}'
+        values: '1x5 0x9'
+      - series: 'smallchop_http_requests_total{route="/r/{code}",method="GET",status_class="3xx"}'
+        values: '0+60x5 stale'
+    promql_expr_test:
+      # Samples still inside the window keep answering after the target is down.
+      - expr: smallchop:http_error_ratio:rate5m
+        eval_time: 8m
+        exp_samples:
+          - labels: smallchop:http_error_ratio:rate5m
+            value: 0
+      - expr: 'up{job="smallchop"} == 0'
+        eval_time: 8m
+        exp_samples:
+          - labels: 'up{job="smallchop"}'
+            value: 0
+      - expr: smallchop:http_error_ratio:rate5m
+        eval_time: 14m
+        exp_samples: []
+
+  - name: a target that is not configured produces no ratio and is reported absent
+    interval: 1m
+    input_series: []
+    promql_expr_test:
+      - expr: smallchop:http_error_ratio:rate5m
+        eval_time: 10m
+        exp_samples: []
+      - expr: 'absent(up{job="smallchop"})'
+        eval_time: 10m
+        exp_samples:
+          - labels: '{job="smallchop"}'
+            value: 1

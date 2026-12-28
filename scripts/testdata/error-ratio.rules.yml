@@ -1,0 +1,12 @@
+# Test fixture for the HTTP server-error ratio. The expression must match
+# OPERATIONS.md; scripts/test_queries.py enforces it.
+groups:
+  - name: smallchop
+    rules:
+      - record: smallchop:http_error_ratio:rate5m
+        expr: |-
+          (
+            sum(rate(smallchop_http_requests_total{route=~"/|/shorten|/r/\\{code\\}",status_class="5xx"}[5m]))
+            or vector(0)
+          )
+          / sum(rate(smallchop_http_requests_total{route=~"/|/shorten|/r/\\{code\\}"}[5m]))
