@@ -1,29 +1,24 @@
 #!/usr/bin/env python3
 """Exercise reliability and observability in a fresh, self-cleaning Compose project (Compose 2.24.4+)."""
 import contextlib
-import fcntl
 import json
 from pathlib import Path
 import re
 import socket
-import subprocess
 import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-ROOT = Path(__file__).resolve().parent.parent
+from compose_project import ROOT, exclusive, refuse_existing, run
+
 PROJECT = "smallchop-local-dependency-check"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
-
-
-def run(args, **kwargs):
-    return subprocess.run(args, cwd=ROOT, check=True, text=True, capture_output=True, **kwargs).stdout.strip()
 
 
 class Evidence:
@@ -78,14 +73,7 @@ def check_dependencies():
         def compose(*args):
             return run(command + list(args), timeout=180)
 
-        # Never attach to or delete an existing experiment's containers/storage.
-        if run(["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={PROJECT}"]):
-            raise RuntimeError(f"Existing {PROJECT} containers; choose/clean that experiment explicitly first")
-        if run(["docker", "volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={PROJECT}"]):
-            raise RuntimeError(f"Existing {PROJECT} storage; refusing to reuse or delete it")
-
-        if run(["docker", "network", "ls", "-q", "--filter", f"label=com.docker.compose.project={PROJECT}"]):
-            raise RuntimeError(f"Existing {PROJECT} network; refusing to reuse or delete it")
+        refuse_existing(run, PROJECT)
 
         def request(path, status, destination=None, form=None, failed=()):
             accepted = status if isinstance(status, tuple) else (status,)
@@ -414,11 +402,7 @@ def check_dependencies():
 
 
 def main():
-    with (Path(tempfile.gettempdir()) / f"{PROJECT}.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise RuntimeError(f"Another local {PROJECT} check is running") from error
+    with exclusive(PROJECT):
         check_dependencies()
 
 

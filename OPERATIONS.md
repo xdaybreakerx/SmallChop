@@ -93,4 +93,18 @@ One app process stays up through both outages and both recoveries. Its container
 
 Every request must return a server-generated ID whose completion log matches its status and whose dependency warnings match the expected operations exactly. The JSON result groups requests and counter deltas by phase. `app_lifetime` marks which process they belong to; counters and logs are not compared across lifetimes. A failed run keeps the completed phases, marks the failing one and records the app process state and current counters under `diagnostics`.
 
-[Go CI](.github/workflows/go-ci.yml) owns formatting, lint, vet, race tests and the script unit tests on every pull request and push to `main`. [Operational CI](.github/workflows/operations.yml) runs the real check when application, deployment or script files change. Benchmark CI validates both cache modes separately. Performance comparisons should use the final reviewed revision: instrumentation changes per-request work, so earlier measurements are not directly attributable to this version.
+## Production routing check
+
+The local stack forwards `/readyz`, so it cannot show what the production Caddyfile exposes. With Docker Compose 2.24.4+:
+
+```sh
+python3 scripts/check-production-routing.py > /tmp/smallchop-routing-check.json
+```
+
+It runs `deploy/docker-compose.yml` with the unmodified `deploy/caddy/Caddyfile`, disposable example credentials and the test host `smallchop.test`. Setting `EMAIL=internal` turns `tls {$EMAIL}` into Caddy's internal CA, so no public certificate is requested; the check trusts only that generated root. Test-only overrides bind Caddy's port 443 to a free loopback port and wait for MongoDB before starting the app. No DNS or hosts-file change is needed.
+
+It proves that `/livez`, the form, creation and redirects work through Caddy; `/readyz` returns 404 from Caddy without reaching the app; `/metrics` returns 404; readiness and metrics are served on the backend network; scrapes leave application request counters unchanged; and Compose publishes neither app port. It uses subnet `172.30.84.0/29`, refuses existing resources for `smallchop-local-routing-check` and removes only what it creates. It does not test DNS, public certificates, firewalls or a live host.
+
+## Continuous integration
+
+[Go CI](.github/workflows/go-ci.yml) owns formatting, lint, vet, race tests and the script unit tests on every pull request and push to `main`. [Operational CI](.github/workflows/operations.yml) runs the recovery and production routing checks when application, deployment or script files change. Benchmark CI validates both cache modes separately. Performance comparisons should use the final reviewed revision: instrumentation changes per-request work, so earlier measurements are not directly attributable to this version.
