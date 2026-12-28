@@ -52,7 +52,22 @@ class DependencyCheckTests(unittest.TestCase):
                 self.assertEqual(result["result"], "FAIL")
                 self.assertEqual(result["error"], "synthetic setup failure")
                 self.assertEqual(result["cleanup"], "failed" if cleanup_fails else "completed")
+                self.assertEqual([(p["phase"], p["result"]) for p in result["phases"]], [("baseline", "FAIL")])
+                self.assertIn("unavailable", result["diagnostics"]["app_process"])
                 self.assertTrue(any("down" in args and "--volumes" in args for args in calls))
+
+    def test_evidence_survives_a_later_phase_failure_and_separates_lifetimes(self):
+        evidence = check.Evidence()
+        with evidence.phase("baseline", 1):
+            evidence.current["requests"].append("first-process")
+        with self.assertRaisesRegex(AssertionError, "synthetic"):
+            with evidence.phase("restart", 2):
+                evidence.current["requests"].append("second-process")
+                raise AssertionError("synthetic")
+        self.assertEqual([phase["result"] for phase in evidence.phases], ["PASS", "FAIL"])
+        self.assertEqual(evidence.phases[1]["error"], "synthetic")
+        self.assertEqual(evidence.requests(1), ["first-process"])
+        self.assertEqual(evidence.requests(2), ["second-process"])
 
     def test_overlapping_local_check_is_refused_before_docker(self):
         project = "smallchop-local-lock-unit-test"

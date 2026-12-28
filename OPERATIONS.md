@@ -78,12 +78,19 @@ python3 scripts/check-dependencies.py > /tmp/smallchop-dependency-check.json
 
 The check uses example disposable credentials in temporary files, a free loopback port and fresh project-scoped storage. It refuses existing resources for `smallchop-local-dependency-check`, locks against overlapping local runs, and removes only the resources it creates. It uses subnet `172.30.82.0/29`; adjust the script's dedicated subnet if it conflicts with your environment. Real root `.env` files are not read.
 
-It checks:
+One app process stays up through both outages and both recoveries. Its container ID, PID and start time are recorded once the Redis client is warmed, before anything is disrupted, and compared after each phase.
 
-1. Healthy live/ready responses, cold miss/fill and warm-hit counters, exact redirects and response/log ID correlation.
-2. Redis stopped: readiness remains 200, redirects fall back within the dependency budget, and get/fill errors increase.
-3. Redis restored: a miss fills the cache and the next request hits it, with the same app container, PID and start time.
-4. Mongo stopped: liveness remains 200, readiness returns 503, a warm cached redirect succeeds, and cold reads/creation return 503 with matching failure counters.
-5. Redis-optional startup, bounded required-Mongo startup failure, and persisted mappings/unchanged legacy access counts after recovery.
+| Phase | App process | What it establishes |
+| --- | --- | --- |
+| `baseline` | Original | Live/ready, cold miss/fill, warm hit, exact `Location` and native Redis value |
+| `redis_outage` | Original | Ready stays 200; a mapping created now redirects from MongoDB, with one get and one set failure |
+| `redis_recovery` | Original | That mapping misses, fills Redis with the exact destination, then hits |
+| `mongo_outage` | Original | Live 200, ready 503, cached redirect 308; cold redirect and creation return 503 with matching failure counters |
+| `mongo_recovery` | Original | Ready returns within 15s of MongoDB being healthy; a cold lookup and a creation succeed |
+| `redis_offline_startup` | New, started without Redis | Serves from MongoDB, then fills and hits once Redis starts |
+| `required_mongo_startup` | New, started without MongoDB | Exits non-zero within the startup bound and logs the startup failure |
+| `restored_startup` | New | Mappings are read from MongoDB and the legacy access count is unchanged |
+
+Every request must return a server-generated ID whose completion log matches its status and whose dependency warnings match the expected operations exactly. The JSON result groups requests and counter deltas by phase. `app_lifetime` marks which process they belong to; counters and logs are not compared across lifetimes. A failed run keeps the completed phases, marks the failing one and records the app process state and current counters under `diagnostics`.
 
 Operational CI runs the real check and fast Go race/vet/lint checks. Benchmark CI validates both cache modes separately. Performance comparisons should use the final reviewed revision: instrumentation changes per-request work, so earlier measurements are not directly attributable to this version.
