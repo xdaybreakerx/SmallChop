@@ -22,6 +22,56 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+ROUTES = {"/", "/shorten", "/r/{code}", "/livez", "/readyz", "unmatched"}
+
+
+def sampled(request_id):
+    """Mirrors the app's fixed 1% rule, which reads the first eight bytes of its random request ID."""
+    return int(request_id[:16], 16) % 100 == 0
+
+
+def expected_level(observation):
+    """The level of the completion event the app owes a request, or None when it owes none."""
+    status = observation["status"]
+    if status >= 500:
+        return "ERROR"
+    if observation["failed_operations"]:
+        return "WARN"
+    if status < 300 and observation["path"] in ("/livez", "/readyz"):
+        return None
+    if not sampled(observation["request_id"]):
+        return None
+    return "WARN" if status == 429 else "INFO"
+
+
+def check_request_logs(observations, logs):
+    """Match each request with its completion event or expected absence; return the events matched."""
+    events = {}
+    for row in logs:
+        if row.get("msg") == "http request completed":
+            assert row["request_id"] not in events, "more than one completion event for a request"
+            events[row["request_id"]] = row
+        else:
+            assert row.get("msg") != "dependency operation failed", \
+                "a dependency failure was logged outside its request's completion event"
+    matched = 0
+    for observation in observations:
+        path, level = observation["path"], expected_level(observation)
+        row = events.get(observation["request_id"])
+        if level is None:
+            assert row is None, f"{path}: clean request was logged outside the sampling policy"
+            continue
+        assert row and row["status"] == observation["status"], f"{path}: missing/mismatched request log"
+        assert row["level"] == level, f"{path}: logged at {row['level']}, expected {level}"
+        assert row["handler_duration_seconds"] >= 0, f"{path}: negative duration"
+        assert row["route"] in ROUTES, f"{path}: route label"
+        failures = sorted(row.get("dependency_failures", []))
+        assert failures == observation["failed_operations"], \
+            f"{path}: dependency failures {failures}, expected {observation['failed_operations']}"
+        matched += 1
+    return matched
+
+
 class Evidence:
     """Per-phase evidence. Counters and logs are only comparable within one app process lifetime."""
 
@@ -183,24 +233,11 @@ def check_dependencies():
 
         def check_safe_logs(lifetime):
             output, logs = app_logs()
-            completed = {row["request_id"]: row for row in logs if row.get("msg") == "http request completed"}
-            warnings = {}
-            for row in logs:
-                if row.get("msg") == "dependency operation failed":
-                    warnings.setdefault(row["request_id"], []).append(f"{row['dependency']} {row['operation']}")
-            observations = evidence.requests(lifetime)
-            for observation in observations:
-                request_id, path = observation["request_id"], observation["path"]
-                row = completed.get(request_id)
-                assert row and row["status"] == observation["status"], f"{path}: missing/mismatched request log"
-                assert row["duration_seconds"] >= 0, f"{path}: negative duration"
-                assert row["route"] in {"/", "/shorten", "/r/{code}", "/livez", "/readyz", "unmatched"}, f"{path}: route label"
-                assert sorted(warnings.get(request_id, [])) == observation["failed_operations"], \
-                    f"{path}: dependency warnings {warnings.get(request_id, [])}, expected {observation['failed_operations']}"
+            matched = check_request_logs(evidence.requests(lifetime), logs)
             assert not any(secret in output for secret in
                            ["log-privacy-secret", "cache-offline#fragment", "a%2Fb", "caller-private-id"]), \
                 "private request data reached the app logs"
-            return len(observations)
+            return matched
 
         def legacy_counts_unchanged():
             assert mongo('print(appdb.urls.findOne({_id:1}).accessCount)') == "7", "legacy access count changed"

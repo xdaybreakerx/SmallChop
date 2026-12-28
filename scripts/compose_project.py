@@ -9,8 +9,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 # Every other app log field is dropped from failure evidence.
-LOG_FIELDS = ("time", "level", "msg", "reason", "route", "method", "status", "duration_seconds",
-              "dependency", "operation", "request_id")
+LOG_FIELDS = ("time", "level", "msg", "reason", "route", "method", "status", "handler_duration_seconds",
+              "dependency", "operation", "dependency_failures", "warnings", "request_id")
 
 
 def run(args, **kwargs):

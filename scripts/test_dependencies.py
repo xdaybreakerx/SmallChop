@@ -110,6 +110,51 @@ class DependencyCheckTests(unittest.TestCase):
         self.assertEqual(evidence.requests(1), ["first-process"])
         self.assertEqual(evidence.requests(2), ["second-process"])
 
+    def test_request_log_expectations_follow_the_logging_policy(self):
+        kept, dropped = "0" * 15 + "0" + "f" * 16, "0" * 15 + "1" + "0" * 16
+        self.assertTrue(check.sampled(kept))
+        self.assertTrue(check.sampled("0000000000000064" + "0" * 16))  # 100
+        self.assertFalse(check.sampled(dropped))
+
+        def observation(path, status, request_id, failed=()):
+            return {"path": path, "status": status, "request_id": request_id, "failed_operations": list(failed)}
+
+        for expected, request in [
+            ("ERROR", observation("/shorten", 503, dropped, ["mongo save"])),
+            ("WARN", observation("/r/c", 308, dropped, ["redis get", "redis set"])),
+            (None, observation("/r/c", 308, dropped)),
+            (None, observation("/r/999999", 404, dropped)),
+            (None, observation("/livez", 200, kept)),
+            (None, observation("/readyz", 200, kept)),
+            ("INFO", observation("/r/c", 308, kept)),
+            ("WARN", observation("/r/c", 429, kept)),
+            (None, observation("/r/c", 429, dropped)),
+        ]:
+            with self.subTest(request=request):
+                self.assertEqual(check.expected_level(request), expected)
+
+    def test_request_logs_reject_missing_extra_and_split_events(self):
+        dropped = "0" * 15 + "1" + "0" * 16
+        fallback = {"path": "/r/c", "status": 308, "request_id": dropped,
+                    "failed_operations": ["redis get", "redis set"]}
+        clean = {"path": "/r/c", "status": 308, "request_id": "a" * 15 + "1" + "0" * 16, "failed_operations": []}
+        self.assertFalse(check.sampled(clean["request_id"]))
+        event = {"msg": "http request completed", "level": "WARN", "request_id": dropped, "status": 308,
+                 "route": "/r/{code}", "handler_duration_seconds": 0.001,
+                 "dependency_failures": ["redis get", "redis set"]}
+        lifecycle = {"msg": "HTTP listeners starting", "level": "INFO"}
+        self.assertEqual(check.check_request_logs([fallback, clean], [lifecycle, event]), 1)
+        for logs in [
+            [],
+            [event, event],
+            [{**event, "level": "INFO"}],
+            [{**event, "dependency_failures": ["redis get"]}],
+            [event, {**event, "request_id": clean["request_id"]}],
+            [event, {"msg": "dependency operation failed", "request_id": dropped}],
+        ]:
+            with self.subTest(logs=logs), self.assertRaises(AssertionError):
+                check.check_request_logs([fallback, clean], logs)
+
     def test_overlapping_local_check_is_refused_before_docker(self):
         project = "smallchop-local-lock-unit-test"
         path = Path(tempfile.gettempdir()) / (project + ".lock")

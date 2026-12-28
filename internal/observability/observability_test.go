@@ -3,19 +3,25 @@ package observability
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestRequestMetricsAndLogsHaveBoundedDimensions(t *testing.T) {
 	var logs bytes.Buffer
 	o := New(slog.New(slog.NewJSONHandler(&logs, nil)))
+	o.random = sampledIDs() // Keep the clean 404 so its privacy is checked too.
 	mux := http.NewServeMux()
 	mux.HandleFunc("/r/", func(w http.ResponseWriter, r *http.Request) {
 		o.DependencyFailure(r.Context(), "redis", "get")
@@ -59,16 +65,199 @@ func TestRequestMetricsAndLogsHaveBoundedDimensions(t *testing.T) {
 			t.Fatalf("leaked %s", secret)
 		}
 	}
-	decoder := json.NewDecoder(&logs)
-	var warning, completed map[string]any
-	if err := decoder.Decode(&warning); err != nil {
+	events := decodeLogs(t, &logs)
+	if len(events) != 2 {
+		t.Fatalf("want one event per request, got %v", events)
+	}
+	degraded, clean := events[0], events[1]
+	if degraded["request_id"] != ids[0] || degraded["status"] != float64(308) || degraded["level"] != "WARN" ||
+		fmt.Sprint(degraded["dependency_failures"]) != "[redis get]" {
+		t.Fatalf("degraded response/event correlation failed: %v", degraded)
+	}
+	if clean["request_id"] != ids[1] || clean["status"] != float64(404) || clean["level"] != "INFO" || clean["dependency_failures"] != nil {
+		t.Fatalf("notes leaked between requests: %v", clean)
+	}
+}
+
+// sampledIDs returns distinct request IDs that all fall in the sampled 1%.
+func sampledIDs() func([]byte) (int, error) {
+	var next byte
+	return func(id []byte) (int, error) {
+		clear(id)
+		next++
+		id[len(id)-1] = next // Sampling reads only the first eight bytes.
+		return len(id), nil
+	}
+}
+
+func decodeLogs(t *testing.T, logs *bytes.Buffer) []map[string]any {
+	t.Helper()
+	var rows []map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(logs.Bytes()))
+	for decoder.More() {
+		var row map[string]any
+		if err := decoder.Decode(&row); err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func TestCompletionPolicy(t *testing.T) {
+	const sampled, unsampled = uint64(100), uint64(101)
+	for _, tc := range []struct {
+		name     string
+		route    string
+		status   int
+		degraded bool
+		sample   uint64
+		keep     bool
+		level    slog.Level
+	}{
+		{"server error", "/shorten", 500, false, unsampled, true, slog.LevelError},
+		{"unready", "/readyz", 503, true, unsampled, true, slog.LevelError},
+		{"degraded redirect", "/r/{code}", 308, true, unsampled, true, slog.LevelWarn},
+		{"degraded health", "/livez", 200, true, unsampled, true, slog.LevelWarn},
+		{"degraded limit", "/shorten", 429, true, unsampled, true, slog.LevelWarn},
+		{"clean liveness", "/livez", 200, false, sampled, false, slog.LevelInfo},
+		{"clean readiness", "/readyz", 200, false, sampled, false, slog.LevelInfo},
+		{"health method, sampled", "/livez", 405, false, sampled, true, slog.LevelInfo},
+		{"health method, unsampled", "/livez", 405, false, unsampled, false, slog.LevelInfo},
+		{"limited, sampled", "/r/{code}", 429, false, sampled, true, slog.LevelWarn},
+		{"limited, unsampled", "/r/{code}", 429, false, unsampled, false, slog.LevelWarn},
+		{"success, sampled", "/", 200, false, sampled, true, slog.LevelInfo},
+		{"success, unsampled", "/", 200, false, unsampled, false, slog.LevelInfo},
+		{"redirect, sampled", "/r/{code}", 308, false, sampled, true, slog.LevelInfo},
+		{"redirect, unsampled", "/r/{code}", 308, false, unsampled, false, slog.LevelInfo},
+		{"not found, sampled", "unmatched", 404, false, sampled, true, slog.LevelInfo},
+		{"not found, unsampled", "unmatched", 404, false, unsampled, false, slog.LevelInfo},
+	} {
+		level, keep := completionLevel(tc.route, tc.status, tc.degraded, tc.sample)
+		if keep != tc.keep || (keep && level != tc.level) {
+			t.Errorf("%s: level=%s keep=%t", tc.name, level, keep)
+		}
+	}
+}
+
+func TestSamplingFollowsRequestIDWithoutAffectingHeadersOrMetrics(t *testing.T) {
+	var logs bytes.Buffer
+	o := New(slog.New(slog.NewJSONHandler(&logs, nil)))
+	var sample uint64
+	o.random = func(id []byte) (int, error) {
+		clear(id)
+		binary.BigEndian.PutUint64(id, sample)
+		return len(id), nil
+	}
+	handler := o.HTTP(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	var kept []string
+	for sample = range uint64(300) {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
+		id := w.Header().Get("X-Request-ID")
+		if len(id) != 32 {
+			t.Fatalf("missing request ID for sample %d", sample)
+		}
+		if sample%100 == 0 {
+			kept = append(kept, id)
+		}
+	}
+	var logged []string
+	for _, event := range decodeLogs(t, &logs) {
+		logged = append(logged, fmt.Sprint(event["request_id"]))
+	}
+	if len(kept) != 3 || !slices.Equal(logged, kept) {
+		t.Fatalf("logged %v, want %v", logged, kept)
+	}
+	w := httptest.NewRecorder()
+	o.MetricsHandler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	// The handler has no mux pattern, so its route is unmatched.
+	for _, want := range []string{
+		`smallchop_http_requests_total{method="GET",route="unmatched",status_class="2xx"} 300`,
+		`smallchop_http_request_duration_seconds_count{method="GET",route="unmatched",status_class="2xx"} 300`,
+	} {
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("missing %s", want)
+		}
+	}
+}
+
+func TestRequestNotesShareOneBoundedEvent(t *testing.T) {
+	var logs bytes.Buffer
+	o := New(slog.New(slog.NewJSONHandler(&logs, nil)))
+	handler := o.HTTP(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithCancel(r.Context()) // Handlers report through derived contexts.
+		defer cancel()
+		o.DependencyFailure(ctx, "redis", "get")
+		o.DependencyFailure(ctx, "redis", "get")
+		o.DependencyFailure(ctx, "redis", "set")
+		for i := range 3 * maxRequestNotes {
+			o.Warn(ctx, "warning "+strconv.Itoa(i/2))
+		}
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	events := decodeLogs(t, &logs)
+	if len(events) != 1 {
+		t.Fatalf("want one event, got %v", events)
+	}
+	warnings, ok := events[0]["warnings"].([]any)
+	if !ok || len(warnings) != maxRequestNotes || warnings[0] != "warning 0" || warnings[1] != "warning 1" {
+		t.Fatalf("warnings not deduplicated and bounded: %v", events[0]["warnings"])
+	}
+	if got := fmt.Sprint(events[0]["dependency_failures"]); got != "[redis get redis set]" {
+		t.Fatalf("dependency failures = %s", got)
+	}
+	w := httptest.NewRecorder()
+	o.MetricsHandler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+	// Deduplication applies to the event only; every failed operation is counted.
+	if !strings.Contains(w.Body.String(), `smallchop_dependency_failures_total{dependency="redis",operation="get"} 2`) {
+		t.Fatal("dependency failure undercounted")
+	}
+}
+
+func TestWarningsOutsideRequestsAreLoggedImmediately(t *testing.T) {
+	var logs bytes.Buffer
+	o := New(slog.New(slog.NewJSONHandler(&logs, nil)))
+	o.Warn(context.Background(), "background warning")
+	o.DependencyFailure(context.Background(), "mongo", "ping")
+	rows := decodeLogs(t, &logs)
+	if len(rows) != 2 || rows[0]["msg"] != "background warning" || rows[1]["operation"] != "ping" {
+		t.Fatalf("rows = %v", rows)
+	}
+}
+
+type slowWriter time.Duration
+
+func (s slowWriter) Write(p []byte) (int, error) {
+	time.Sleep(time.Duration(s))
+	return len(p), nil
+}
+
+func TestDurationMetricIncludesLogEmission(t *testing.T) {
+	const delay = 50 * time.Millisecond
+	var logs bytes.Buffer
+	o := New(slog.New(slog.NewJSONHandler(io.MultiWriter(&logs, slowWriter(delay)), nil)))
+	handler := o.HTTP(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	events := decodeLogs(t, &logs)
+	if len(events) != 1 {
+		t.Fatalf("want one event, got %v", events)
+	}
+	logged, ok := events[0]["handler_duration_seconds"].(float64)
+	families, err := o.registry.Gather()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := decoder.Decode(&completed); err != nil {
-		t.Fatal(err)
+	var observed float64
+	for _, family := range families {
+		if family.GetName() == "smallchop_http_request_duration_seconds" {
+			observed = family.GetMetric()[0].GetHistogram().GetSampleSum()
+		}
 	}
-	if warning["request_id"] != ids[0] || completed["request_id"] != ids[0] || completed["status"] != float64(308) {
-		t.Fatal("warning/response/request log correlation failed")
+	if !ok || logged < 0 || observed < logged+delay.Seconds() {
+		t.Fatalf("handler duration %v, histogram %v; want the histogram to include %s of logging", logged, observed, delay)
 	}
 }
 
@@ -128,5 +317,43 @@ func TestDurationBucketsAreCumulativeAroundOneMillisecond(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("buckets = %q, want %q", got, want)
+	}
+}
+
+func TestConcurrentRequestNotesStayIsolated(t *testing.T) {
+	var logs bytes.Buffer
+	o := New(slog.New(slog.NewJSONHandler(&logs, nil)))
+	handler := o.HTTP(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var reporters sync.WaitGroup
+		for range 4 {
+			reporters.Go(func() { o.DependencyFailure(r.Context(), "redis", r.URL.Path[1:]) })
+		}
+		reporters.Wait()
+	}))
+	const count = 32
+	ids := make([]string, count)
+	var requests sync.WaitGroup
+	for i := range count {
+		requests.Go(func() {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest("GET", "/"+[]string{"get", "set"}[i%2], nil))
+			ids[i] = w.Header().Get("X-Request-ID")
+		})
+	}
+	requests.Wait()
+	expected := map[string]string{}
+	for i, id := range ids {
+		expected[id] = []string{"[redis get]", "[redis set]"}[i%2]
+	}
+	events := decodeLogs(t, &logs)
+	if len(events) != count {
+		t.Fatalf("got %d events", len(events))
+	}
+	for _, event := range events {
+		id, _ := event["request_id"].(string)
+		if id == "" || fmt.Sprint(event["dependency_failures"]) != expected[id] {
+			t.Fatalf("unexpected event %v", event)
+		}
+		delete(expected, id)
 	}
 }

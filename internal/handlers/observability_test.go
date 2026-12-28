@@ -1,9 +1,14 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -95,6 +100,47 @@ func TestCreateFailuresExcludeInvalidInput(t *testing.T) {
 		h.Observer.MetricsHandler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 		if !strings.Contains(w.Body.String(), `smallchop_dependency_failures_total{dependency="mongo",operation="save"} `+count+"\n") {
 			t.Fatal("input validation miscounted as dependency failure")
+		}
+	}
+}
+
+func TestSuccessfulFallbackLogsOneDegradedEvent(t *testing.T) {
+	h, _ := testHandlers(t, &fakeStore{destination: "https://example.com/?secret=destination"})
+	var logs bytes.Buffer
+	h.Observer = observability.New(slog.New(slog.NewJSONHandler(&logs, nil)))
+	h.RedisRepo = &fakeCache{
+		get: func(context.Context) (string, error) { return "", errors.New("private-driver-error") },
+		set: func(context.Context) error { return errors.New("private-driver-error") },
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/r/", h.RedirectHandler)
+	w := httptest.NewRecorder()
+	h.Observer.HTTP(mux).ServeHTTP(w, httptest.NewRequest("GET", "/r/c", nil))
+	if w.Code != 308 {
+		t.Fatalf("status %d", w.Code)
+	}
+	var event struct {
+		Level     string   `json:"level"`
+		Message   string   `json:"msg"`
+		RequestID string   `json:"request_id"`
+		Route     string   `json:"route"`
+		Status    int      `json:"status"`
+		Failures  []string `json:"dependency_failures"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(logs.String()))
+	if err := decoder.Decode(&event); err != nil {
+		t.Fatal(err)
+	}
+	if decoder.More() {
+		t.Fatalf("more than one event: %s", logs.String())
+	}
+	if event.Level != "WARN" || event.Message != "http request completed" || event.Route != "/r/{code}" || event.Status != 308 ||
+		event.RequestID != w.Header().Get("X-Request-ID") || !slices.Equal(event.Failures, []string{"redis get", "redis set"}) {
+		t.Fatalf("degraded event = %+v", event)
+	}
+	for _, secret := range []string{"private-driver-error", "secret=destination"} {
+		if strings.Contains(logs.String(), secret) {
+			t.Fatalf("leaked %s", secret)
 		}
 	}
 }

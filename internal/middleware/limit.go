@@ -3,7 +3,7 @@ package middleware
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"gochop-it/internal/config"
+	"gochop-it/internal/observability"
 	"golang.org/x/time/rate"
 )
 
@@ -91,7 +92,11 @@ func (l *clientLimiter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewEncoder(w).Encode(map[string]string{
 			"status": "Request Failed", "body": "Rate limit exceeded, try again later.",
 		}); err != nil {
-			log.Printf("Error writing rate limit response: %v", err)
+			// The write error can name client addresses, so only a fixed message is kept.
+			const message = "rate limit response write failed"
+			if !observability.AddWarning(r.Context(), message) {
+				slog.WarnContext(r.Context(), message)
+			}
 		}
 		return
 	}

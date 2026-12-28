@@ -32,7 +32,8 @@ Use your configured `LOCAL_HTTP_PORT` if it differs from 8080. The metrics comma
 | Metric | Labels | Meaning |
 | --- | --- | --- |
 | `smallchop_http_requests_total` | `route`, `method`, `status_class` | Completed application requests, including limiter rejections and health checks |
-| `smallchop_http_request_duration_seconds` | Same | Histogram covering application handler/limiter/dependency time; excludes network transit and completion-log emission |
+| `smallchop_http_request_duration_seconds` | Same | Histogram covering application handler/limiter/dependency time and completion-log emission; excludes network transit |
+| `smallchop_rate_limited_requests_total` | `route`: `/shorten` or `/r/{code}` | Requests rejected with 429 by the per-client limiter; they also remain in the `4xx` class of `smallchop_http_requests_total` |
 | `smallchop_cache_reads_total` | `outcome`: hit/miss/error | Actual cache lookups; an empty cache miss is not a dependency error |
 | `smallchop_cache_fills_total` | `outcome`: success/error | Fill attempts after successful authoritative reads |
 | `smallchop_dependency_failures_total` | `dependency`, `operation` | Failed app operations: Redis get/set, Mongo find/save/ping; absent mappings are excluded |
@@ -47,6 +48,9 @@ Example queries for a Prometheus collector scraping the metrics listener:
 # Redirect cache hit fraction; undefined when no cache reads occur.
 sum(rate(smallchop_cache_reads_total{outcome="hit"}[5m]))
 / sum(rate(smallchop_cache_reads_total[5m]))
+
+# Rate-limit rejections; exact, unlike the sampled 429 log events.
+sum by (route) (rate(smallchop_rate_limited_requests_total[5m]))
 
 # Redis operation failures, separately from successful HTTP fallback.
 sum by (operation) (rate(smallchop_dependency_failures_total{dependency="redis"}[5m]))
@@ -95,7 +99,7 @@ Limits of these class-based counters as an availability measure:
 - After a restart, the window can still hold samples from the previous process. A lower new value is then treated as a counter reset and counted from zero, but an equal or higher one is indistinguishable from the old series, so only the difference is counted.
 - Only requests the app completes are counted. Caddy 502s while the app is down, TLS or network failures, and requests lost when the process exits are invisible.
 - `5xx` does not separate 500 from 503, and a caller that gave up can still be recorded as 503.
-- `4xx`, including 429 rate limiting, stays in the denominator and is not counted as an error.
+- `4xx`, including 429 rate limiting, stays in the denominator and is not counted as an error. Watch `smallchop_rate_limited_requests_total` for limiting.
 - A successful Mongo fallback after a Redis failure is a success here; see the dependency counters.
 
 The [promtool cases](scripts/testdata/error-ratio.test.yml) cover each row above:
@@ -116,13 +120,35 @@ The four sub-5 ms bounds follow the range already seen by clients: [redirect qua
 
 **Series cost:** each observed `route`/`method`/`status_class` combination exports 19 histogram series (16 finite buckets, `+Inf`, `_sum`, `_count`), up from 15. A process that has served 11 combinations goes from 165 to 209. The labels allow at most 6 routes × 10 methods × 5 status classes, so the extra cost cannot exceed 1,200 series per process. Buckets are shared by every route.
 
-**Comparing with k6:** the two measure different things. The histogram times the app's handler, from routing through rate limiting, dependency calls and response writing. It excludes network transit, Caddy, TLS, the server's reading of request headers, the final flush to the client and completion-log emission. k6 `http_req_duration` covers sending, waiting and receiving as seen by the client, so expect it to be higher, and do not subtract one p95 from the other. To compare one run, scrape the bucket counters immediately before and after the measured phase, apply `histogram_quantile` to the increase, and report it beside k6's p95 with these boundaries stated.
+**Comparing with k6:** the two measure different things. The histogram times the app's handler, from routing through rate limiting, dependency calls and response writing. It also includes writing the request's completion event when there is one. It excludes network transit, Caddy, TLS, the server's reading of request headers and the final flush to the client. k6 `http_req_duration` covers sending, waiting and receiving as seen by the client, so expect it to be higher, and do not subtract one p95 from the other. To compare one run, scrape the bucket counters immediately before and after the measured phase, apply `histogram_quantile` to the increase, and report it beside k6's p95 with these boundaries stated.
 
 ## Request logs
 
-The app emits JSON logs to stdout. Every application request receives a server-generated `X-Request-ID`; caller-provided IDs are replaced. Completion logs contain that ID, fixed route, bounded method, final status and duration. Dependency warnings share the ID and identify only the dependency and operation. Destinations, raw paths/queries, request bodies, client addresses and raw driver errors are omitted. Request IDs support local correlation; this is not distributed tracing.
+The app emits JSON logs to stdout. Every application request receives a server-generated `X-Request-ID` and is counted in the metrics; caller-provided IDs are replaced. **Not every request is logged.** A logged request produces one `http request completed` event. The first matching row decides:
 
-A request can return 308 while emitting Redis failure warnings because Mongo fallback succeeded. Check both HTTP outcomes and dependency counters. A 404 is an absent mapping, while unavailable required storage returns a bounded 503. For a returned request ID, filter the app JSON logs to follow its completion and dependency warnings.
+| Request | Level | Logged |
+| --- | --- | --- |
+| Any 5xx | `ERROR` | Always |
+| A dependency failure or request warning, including a successful fallback such as a 308 | `WARN` | Always |
+| Successful `/livez` or `/readyz` | | Never |
+| 429 | `WARN` | 1% sample |
+| Any other 2xx, 3xx or 4xx, including 404 | `INFO` | 1% sample |
+
+The 1% rate is fixed. A request is sampled when the first 16 hex digits of its ID, read as an unsigned integer, are divisible by 100. Most clean requests therefore have an ID with no log line, and nothing is buffered to recover it later. Use the HTTP counters for traffic by status class and the dedicated counter for 429s. The 4xx counter cannot isolate 404s.
+
+The event contains the ID, fixed route, bounded method, final status and `handler_duration_seconds`. `dependency_failures` lists each failed operation once, such as `["redis get","redis set"]`; `warnings` lists up to eight fixed messages. Both are omitted when empty. Destinations, raw paths/queries, request bodies, client addresses and raw driver errors are omitted. Startup, shutdown and other lifecycle messages are separate lines and are not sampled. Request IDs support local correlation; this is not distributed tracing.
+
+A request can return 308 with Redis failures because Mongo fallback succeeded. Check both HTTP outcomes and dependency counters. A 404 is an absent mapping, while unavailable required storage returns a bounded 503. For a returned request ID, filter the app JSON logs for its event.
+
+### Duration and unfinished requests
+
+`handler_duration_seconds` is taken before the event is written. `smallchop_http_request_duration_seconds` is observed after it, so the histogram also includes the time that request spent writing its log.
+
+Neither sees a request that has not finished. A hung or panicking handler produces no request-counter increment, histogram sample or completion event (dependency and cache counters it already reached do count), and any warnings it had collected are lost; `net/http` logs a recovered panic separately. With the current standard logger bridge, look at INFO as well as ERROR. Panic diagnostics may include a peer address, panic value and stack trace, so treat them as sensitive. A request blocked on log output has been counted but is missing from the histogram until the write returns, and stays missing if the process exits first. Monitor latency and timeouts from outside the app as well.
+
+### Log rotation and overload
+
+Both Compose files give the app container `json-file` rotation (three files of 10 MB) with `non-blocking` delivery and a 4 MB buffer. Logging is **best effort**: if output falls behind and the buffer fills, Docker drops lines without reporting how many, including `ERROR`, `WARN` and lifecycle lines. Errors and degraded requests are never sampled, so a dependency outage under traffic can also rotate older lines out quickly. Treat the counters as the record of what failed. Containers must be recreated to pick up these settings; other services keep the Docker daemon's defaults.
 
 ## Reproducible failure and recovery check
 
@@ -147,7 +173,7 @@ One app process stays up through both outages and both recoveries. Its container
 | `required_mongo_startup` | New, started without MongoDB | Exits non-zero within the startup bound and logs the startup failure |
 | `restored_startup` | New | Mappings are read from MongoDB and the legacy access count is unchanged |
 
-Every request must return a server-generated ID whose completion log matches its status and whose dependency warnings match the expected operations exactly. The JSON result groups requests and counter deltas by phase. `app_lifetime` marks which process they belong to; counters and logs are not compared across lifetimes. Other requests have a 3.5s budget. A failed run keeps the completed phases and marks the failing one. Before cleanup it records the app process state, current counters and allowlisted app log fields under `diagnostics`, and a redacted, bounded tail of a failed Docker command's stderr under `stderr_tail`.
+Every request must return a server-generated ID, and its logs must follow the [logging policy](#request-logs): 5xx and degraded requests have exactly one event with the matching status, level and failed operations; successful health checks have none; other clean requests have one only when their ID falls in the 1% sample. `correlated_logs` counts the events matched. The JSON result groups requests and counter deltas by phase. `app_lifetime` marks which process they belong to; counters and logs are not compared across lifetimes. Other requests have a 3.5s budget. A failed run keeps the completed phases and marks the failing one. Before cleanup it records the app process state, current counters and allowlisted app log fields under `diagnostics`, and a redacted, bounded tail of a failed Docker command's stderr under `stderr_tail`.
 
 ## Production routing check
 

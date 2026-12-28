@@ -1,8 +1,11 @@
 package routes
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"html/template"
+	"log/slog"
 	"net/http/httptest"
 	"net/netip"
 	"strings"
@@ -92,6 +95,7 @@ func TestHealthAndRateLimitObservability(t *testing.T) {
 		status       int
 	}{
 		{"GET", "/r/c", 308}, {"GET", "/r/c", 429},
+		{"POST", "/shorten", 400}, {"POST", "/shorten", 429},
 		{"GET", "/livez", 200}, {"GET", "/livez", 200}, {"GET", "/readyz", 503},
 		{"POST", "/livez", 405}, {"POST", "/readyz", 405}, {"GET", "/metrics", 404},
 	} {
@@ -105,10 +109,33 @@ func TestHealthAndRateLimitObservability(t *testing.T) {
 	h.Observer.MetricsHandler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
 	for _, want := range []string{
 		`smallchop_http_requests_total{method="GET",route="/r/{code}",status_class="4xx"} 1`,
+		`smallchop_http_requests_total{method="POST",route="/shorten",status_class="4xx"} 2`,
+		`smallchop_rate_limited_requests_total{route="/r/{code}"} 1`,
+		`smallchop_rate_limited_requests_total{route="/shorten"} 1`,
 		`smallchop_http_requests_total{method="GET",route="/livez",status_class="2xx"} 2`,
 	} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Fatalf("missing %s", want)
 		}
+	}
+}
+
+func TestProbeLogsThroughMux(t *testing.T) {
+	var logs bytes.Buffer
+	h := &handlers.Handlers{Timeouts: config.DefaultTimeouts(), Observer: observability.New(slog.New(slog.NewJSONHandler(&logs, nil)))}
+	mux := NewMux(h, config.Config{})
+	live := httptest.NewRecorder()
+	mux.ServeHTTP(live, httptest.NewRequest("GET", "/livez", nil))
+	if live.Code != 200 || logs.Len() != 0 {
+		t.Fatalf("live status %d logs %s", live.Code, logs.String())
+	}
+	ready := httptest.NewRecorder()
+	mux.ServeHTTP(ready, httptest.NewRequest("GET", "/readyz", nil))
+	var event map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if ready.Code != 503 || event["level"] != "ERROR" || event["route"] != "/readyz" || event["request_id"] != ready.Header().Get("X-Request-ID") {
+		t.Fatalf("ready status %d event %v", ready.Code, event)
 	}
 }

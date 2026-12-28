@@ -4,6 +4,7 @@ package observability
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"log/slog"
 	"net/http"
@@ -15,27 +16,31 @@ import (
 )
 
 type Observer struct {
-	registry   *prometheus.Registry
-	logger     *slog.Logger
-	requests   *prometheus.CounterVec
-	duration   *prometheus.HistogramVec
-	cacheReads *prometheus.CounterVec
-	cacheFills *prometheus.CounterVec
-	failures   *prometheus.CounterVec
+	registry    *prometheus.Registry
+	logger      *slog.Logger
+	random      func([]byte) (int, error) // Source of request IDs and therefore of log sampling.
+	requests    *prometheus.CounterVec
+	rateLimited *prometheus.CounterVec
+	duration    *prometheus.HistogramVec
+	cacheReads  *prometheus.CounterVec
+	cacheFills  *prometheus.CounterVec
+	failures    *prometheus.CounterVec
 }
-
-type requestIDKey struct{}
 
 func New(logger *slog.Logger) *Observer {
 	o := &Observer{
-		registry: prometheus.NewRegistry(), logger: logger,
-		requests:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_http_requests_total", Help: "Completed application HTTP requests."}, []string{"route", "method", "status_class"}),
-		duration:   prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "smallchop_http_request_duration_seconds", Help: "Application HTTP request duration, including limiting and dependency work.", Buckets: []float64{.00025, .0005, .001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2, 5, 15, 60}}, []string{"route", "method", "status_class"}),
-		cacheReads: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_cache_reads_total", Help: "Cache lookup outcomes; disabled cache does not perform a lookup."}, []string{"outcome"}),
-		cacheFills: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_cache_fills_total", Help: "Cache fill outcomes after a successful storage lookup."}, []string{"outcome"}),
-		failures:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_dependency_failures_total", Help: "Failed application dependency operations; misses are excluded."}, []string{"dependency", "operation"}),
+		registry: prometheus.NewRegistry(), logger: logger, random: rand.Read,
+		rateLimited: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_rate_limited_requests_total", Help: "Application requests rejected with 429 on rate-limited routes."}, []string{"route"}),
+		requests:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_http_requests_total", Help: "Completed application HTTP requests."}, []string{"route", "method", "status_class"}),
+		duration:    prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "smallchop_http_request_duration_seconds", Help: "Application HTTP request duration, including limiting, dependency work and completion logging.", Buckets: []float64{.00025, .0005, .001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2, 5, 15, 60}}, []string{"route", "method", "status_class"}),
+		cacheReads:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_cache_reads_total", Help: "Cache lookup outcomes; disabled cache does not perform a lookup."}, []string{"outcome"}),
+		cacheFills:  prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_cache_fills_total", Help: "Cache fill outcomes after a successful storage lookup."}, []string{"outcome"}),
+		failures:    prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_dependency_failures_total", Help: "Failed application dependency operations; misses are excluded."}, []string{"dependency", "operation"}),
 	}
-	o.registry.MustRegister(o.requests, o.duration, o.cacheReads, o.cacheFills, o.failures)
+	o.registry.MustRegister(o.requests, o.rateLimited, o.duration, o.cacheReads, o.cacheFills, o.failures)
+	for _, route := range []string{"/shorten", "/r/{code}"} {
+		o.rateLimited.WithLabelValues(route)
+	}
 	for _, outcome := range []string{"hit", "miss", "error"} {
 		o.cacheReads.WithLabelValues(outcome)
 	}
@@ -96,28 +101,36 @@ func (o *Observer) DependencyFailure(ctx context.Context, dependency, operation 
 		return
 	}
 	o.failures.WithLabelValues(dependency, operation).Inc()
-	o.Warn(ctx, "dependency operation failed", "dependency", dependency, "operation", operation)
-}
-
-func (o *Observer) Warn(ctx context.Context, message string, attributes ...any) {
-	if o == nil || o.logger == nil {
+	if state, ok := ctx.Value(requestStateKey{}).(*requestState); ok {
+		state.add(&state.failures, dependency+" "+operation)
 		return
 	}
-	id, _ := ctx.Value(requestIDKey{}).(string)
-	o.logger.WarnContext(ctx, message, append(attributes, "request_id", id)...)
+	if o.logger != nil {
+		o.logger.WarnContext(ctx, "dependency operation failed", "dependency", dependency, "operation", operation)
+	}
+}
+
+// Warn puts a fixed message on the request's completion event, or logs it at once
+// when there is no request.
+func (o *Observer) Warn(ctx context.Context, message string) {
+	if o == nil || AddWarning(ctx, message) || o.logger == nil {
+		return
+	}
+	o.logger.WarnContext(ctx, message)
 }
 
 func (o *Observer) HTTP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		var random [16]byte
-		if _, err := rand.Read(random[:]); err != nil {
+		if _, err := o.random(random[:]); err != nil {
 			http.Error(w, "Could not allocate request ID", http.StatusInternalServerError)
 			return
 		}
 		id := hex.EncodeToString(random[:])
 		w.Header().Set("X-Request-ID", id)
-		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
+		state := &requestState{}
+		r = r.WithContext(context.WithValue(r.Context(), requestStateKey{}, state))
 		response := &responseWriter{ResponseWriter: w}
 		next.ServeHTTP(response, r)
 		status := response.status
@@ -126,12 +139,30 @@ func (o *Observer) HTTP(next http.Handler) http.Handler {
 		}
 		route, method := routeLabel(r), methodLabel(r.Method)
 		class := strconv.Itoa(status/100) + "xx"
-		seconds := time.Since(start).Seconds()
+		handlerSeconds := time.Since(start).Seconds()
 		o.requests.WithLabelValues(route, method, class).Inc()
-		o.duration.WithLabelValues(route, method, class).Observe(seconds)
-		if o.logger != nil {
-			o.logger.InfoContext(r.Context(), "http request completed", "request_id", id, "route", route, "method", method, "status", status, "duration_seconds", seconds)
+		if status == http.StatusTooManyRequests && (route == "/shorten" || route == "/r/{code}") {
+			o.rateLimited.WithLabelValues(route).Inc()
 		}
+		if o.logger != nil {
+			warnings, failures := state.notes()
+			degraded := len(warnings) > 0 || len(failures) > 0
+			if level, keep := completionLevel(route, status, degraded, binary.BigEndian.Uint64(random[:8])); keep {
+				attributes := []slog.Attr{
+					slog.String("request_id", id), slog.String("route", route), slog.String("method", method),
+					slog.Int("status", status), slog.Float64("handler_duration_seconds", handlerSeconds),
+				}
+				if len(failures) > 0 {
+					attributes = append(attributes, slog.Any("dependency_failures", failures))
+				}
+				if len(warnings) > 0 {
+					attributes = append(attributes, slog.Any("warnings", warnings))
+				}
+				o.logger.LogAttrs(r.Context(), level, "http request completed", attributes...)
+			}
+		}
+		// Observed after logging, so time blocked on log output is included once the write returns.
+		o.duration.WithLabelValues(route, method, class).Observe(time.Since(start).Seconds())
 	})
 }
 

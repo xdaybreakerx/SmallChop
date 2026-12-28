@@ -1,14 +1,19 @@
 package middleware
 
 import (
+	"bytes"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"gochop-it/internal/config"
+	"gochop-it/internal/observability"
 )
 
 func newTestLimiter() (*clientLimiter, *time.Time) {
@@ -140,5 +145,26 @@ func TestLimiterConcurrentRequests(t *testing.T) {
 	}
 	if allowed != 4 {
 		t.Fatalf("concurrent burst allowed %d; want 4", allowed)
+	}
+}
+
+type brokenWriter struct{ *httptest.ResponseRecorder }
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("write to 192.0.2.99 failed") }
+
+func TestLimitResponseWriteFailureJoinsCompletionEvent(t *testing.T) {
+	l, _ := newTestLimiter()
+	for range 4 {
+		request(l, "192.0.2.1:1000")
+	}
+	var logs bytes.Buffer
+	handler := observability.New(slog.New(slog.NewJSONHandler(&logs, nil))).HTTP(l)
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "192.0.2.1:1000"
+	handler.ServeHTTP(brokenWriter{httptest.NewRecorder()}, req)
+	output := logs.String()
+	if strings.Count(output, "\n") != 1 || !strings.Contains(output, `"level":"WARN"`) || !strings.Contains(output, `"status":429`) ||
+		!strings.Contains(output, `"warnings":["rate limit response write failed"]`) || strings.Contains(output, "192.0.2.") {
+		t.Fatalf("logs = %q", output)
 	}
 }
