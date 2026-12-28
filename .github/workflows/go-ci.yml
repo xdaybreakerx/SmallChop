@@ -46,6 +46,12 @@ jobs:
                   version: v2.14.0
                   args: "--timeout 5m"
 
+            - name: Run go vet
+              run: go vet ./...
+
+            - name: Test verification scripts
+              run: python3 -m unittest discover -s scripts -p 'test_*.py' -v
+
             - name: Run tests
               run: |
                   go test -race -coverprofile=coverage.out ./...

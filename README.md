@@ -51,7 +51,7 @@ See the [request contract and configuration](CONTRIBUTING.md#request-behavior-an
 
 ## CI and delivery
 
-[CI](.github/workflows/go-ci.yml) runs on pull requests and pushes to `main`. It rejects Go formatting changes, validates local Compose configuration and helper syntax, runs golangci-lint and race-enabled tests, and exercises bounded encoding/decoding fuzz targets. Coverage is uploaded as a diagnostic artifact. Local commit hooks run formatting, lint, and tests.
+[CI](.github/workflows/go-ci.yml) runs on pull requests and pushes to `main`. It rejects Go formatting changes, validates local Compose configuration and helper syntax, runs golangci-lint, `go vet`, race-enabled tests and the script unit tests, and exercises bounded encoding/decoding fuzz targets. Coverage is uploaded as a diagnostic artifact. Local commit hooks run formatting, lint, and tests.
 
 [CD](.github/workflows/go-cd.yml) requires manual dispatch. It builds and publishes a Docker Hub image, then connects to the configured host, pulls `main` and the image, appends environment configuration, and restarts the Compose stack.
 

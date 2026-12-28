@@ -2,7 +2,7 @@ name: Operational checks
 
 on:
   pull_request:
-    branches: [main, test/benchmark-scaffold]
+    branches: [main]
     paths:
       - cmd/**
       - internal/**
@@ -31,26 +31,6 @@ permissions:
   contents: read
 
 jobs:
-  go-checks:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-      - name: Check formatting, vet and race tests
-        run: |
-          python3 -m unittest discover -s scripts -p 'test_*.py' -v
-          sh -n scripts/local.sh
-          gofmt -s -w .
-          git diff --exit-code -- '*.go'
-          go vet ./...
-          go test -race ./...
-      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.14.0
-          args: --timeout 5m
   recovery:
     runs-on: ubuntu-latest
     timeout-minutes: 10
