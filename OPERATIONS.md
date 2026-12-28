@@ -107,7 +107,15 @@ They evaluate synthetic series; they are not evidence from a running collector.
 
 ### Histogram estimates
 
-The histogram has finite buckets; its estimated p95 differs from individual request samples collected by k6. No Prometheus server or dashboard is required by this repository. Metrics listener access depends on the deployment's network boundary; it has no application authentication and should remain unpublished.
+Finite bucket bounds, in seconds: `0.00025`, `0.0005`, `0.001`, `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5`, `1`, `2`, `5`, `15`, `60`, plus `+Inf`.
+
+`histogram_quantile` interpolates inside the bucket that holds the quantile, so the error can be as large as that bucket's width: 0.25 ms below 0.5 ms, 0.5 ms from 0.5 to 1 ms and 1.5 ms from 1 to 2.5 ms. With the previous first bound of 5 ms, a route whose requests all finished faster than that reported a p95 of 4.75 ms however fast it was.
+
+The four sub-5 ms bounds follow the range already seen by clients: [redirect qualification](benchmarks/qualification.md) recorded median p95 values of 0.31 ms (direct, 5,000 requests/s) to 1.78 ms (one-CPU Caddy) with warm Redis. Those runs predate this instrumentation, so they guide bucket placement and say nothing about this version's latency. The slower bounds, including those near the dependency budgets, are unchanged.
+
+**Series cost:** each observed `route`/`method`/`status_class` combination exports 19 histogram series (16 finite buckets, `+Inf`, `_sum`, `_count`), up from 15. A process that has served 11 combinations goes from 165 to 209. The labels allow at most 6 routes × 10 methods × 5 status classes, so the extra cost cannot exceed 1,200 series per process. Buckets are shared by every route.
+
+**Comparing with k6:** the two measure different things. The histogram times the app's handler, from routing through rate limiting, dependency calls and response writing. It excludes network transit, Caddy, TLS, the server's reading of request headers, the final flush to the client and completion-log emission. k6 `http_req_duration` covers sending, waiting and receiving as seen by the client, so expect it to be higher, and do not subtract one p95 from the other. To compare one run, scrape the bucket counters immediately before and after the measured phase, apply `histogram_quantile` to the increase, and report it beside k6's p95 with these boundaries stated.
 
 ## Request logs
 

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -102,5 +103,30 @@ func TestMetricsMuxMethodAndPath(t *testing.T) {
 		if w.Code != tc.status {
 			t.Fatalf("%s %s = %d", tc.method, tc.path, w.Code)
 		}
+	}
+}
+
+func TestDurationBucketsAreCumulativeAroundOneMillisecond(t *testing.T) {
+	o := New(nil)
+	// 0.001 sits on a boundary (le is inclusive); 100 is beyond the last finite bucket.
+	for _, seconds := range []float64{.0002, .0004, .001, .002, .004, .5, 100} {
+		o.duration.WithLabelValues("/r/{code}", "GET", "3xx").Observe(seconds)
+	}
+	w := httptest.NewRecorder()
+	o.MetricsHandler().ServeHTTP(w, httptest.NewRequest("GET", "/metrics", nil))
+
+	var got []string
+	for line := range strings.Lines(w.Body.String()) {
+		if bucket, ok := strings.CutPrefix(line, `smallchop_http_request_duration_seconds_bucket{method="GET",route="/r/{code}",status_class="3xx",le=`); ok {
+			got = append(got, strings.TrimSpace(bucket))
+		}
+	}
+	want := []string{
+		`"0.00025"} 1`, `"0.0005"} 2`, `"0.001"} 3`, `"0.0025"} 4`, `"0.005"} 5`,
+		`"0.01"} 5`, `"0.025"} 5`, `"0.05"} 5`, `"0.1"} 5`, `"0.25"} 5`, `"0.5"} 6`,
+		`"1"} 6`, `"2"} 6`, `"5"} 6`, `"15"} 6`, `"60"} 6`, `"+Inf"} 7`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("buckets = %q, want %q", got, want)
 	}
 }

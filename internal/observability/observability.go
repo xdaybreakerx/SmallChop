@@ -30,7 +30,7 @@ func New(logger *slog.Logger) *Observer {
 	o := &Observer{
 		registry: prometheus.NewRegistry(), logger: logger,
 		requests:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_http_requests_total", Help: "Completed application HTTP requests."}, []string{"route", "method", "status_class"}),
-		duration:   prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "smallchop_http_request_duration_seconds", Help: "Application HTTP request duration, including limiting and dependency work.", Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2, 5, 15, 60}}, []string{"route", "method", "status_class"}),
+		duration:   prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "smallchop_http_request_duration_seconds", Help: "Application HTTP request duration, including limiting and dependency work.", Buckets: []float64{.00025, .0005, .001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2, 5, 15, 60}}, []string{"route", "method", "status_class"}),
 		cacheReads: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_cache_reads_total", Help: "Cache lookup outcomes; disabled cache does not perform a lookup."}, []string{"outcome"}),
 		cacheFills: prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_cache_fills_total", Help: "Cache fill outcomes after a successful storage lookup."}, []string{"outcome"}),
 		failures:   prometheus.NewCounterVec(prometheus.CounterOpts{Name: "smallchop_dependency_failures_total", Help: "Failed application dependency operations; misses are excluded."}, []string{"dependency", "operation"}),
