@@ -65,6 +65,20 @@ tests:
           - labels: smallchop:http_error_ratio:rate5m
             value: 0
 
+  - name: a whole error burst before the first scrape of its series is missed
+    interval: 1m
+    input_series:
+      - series: 'smallchop_http_requests_total{route="/r/{code}",method="GET",status_class="3xx"}'
+        values: '0+90x10'
+      - series: 'smallchop_http_requests_total{route="/shorten",method="POST",status_class="5xx"}'
+        values: '_x6 500x4'
+    promql_expr_test:
+      - expr: smallchop:http_error_ratio:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: smallchop:http_error_ratio:rate5m
+            value: 0
+
   - name: no traffic is undefined rather than zero
     interval: 1m
     input_series:

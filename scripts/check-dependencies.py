@@ -11,7 +11,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from compose_project import ROOT, exclusive, refuse_existing, run
+from compose_project import (ROOT, exclusive, passwords, refuse_existing, run,
+                             safe_app_log, stderr_tail)
 
 PROJECT = "smallchop-local-dependency-check"
 
@@ -62,6 +63,7 @@ def check_dependencies():
         settings = settings.replace("LOCAL_HTTP_PORT=8080", f"LOCAL_HTTP_PORT={port}")
         settings = settings.replace("172.30.80.", "172.30.82.")
         env.write_text(settings.replace("STARTUP_TIMEOUT=10s", "STARTUP_TIMEOUT=2s"))
+        secrets = passwords(settings) + ["log-privacy-secret", "cache-offline#fragment"]
         override = work / "test.yml"
         override.write_text("services:\n" + "".join(
             f"  {service}:\n    env_file: !override [{json.dumps(str(env))}]\n"
@@ -75,7 +77,7 @@ def check_dependencies():
 
         refuse_existing(run, PROJECT)
 
-        def request(path, status, destination=None, form=None, failed=()):
+        def request(path, status, destination=None, form=None, failed=(), budget=3.5):
             accepted = status if isinstance(status, tuple) else (status,)
             data = urllib.parse.urlencode({"url": form}).encode() if form else None
             req = urllib.request.Request(base + path, data=data)
@@ -97,7 +99,7 @@ def check_dependencies():
             assert actual in accepted, f"{path}: status {actual}, expected {status}"
             if destination is not None:
                 assert location == destination, f"{path}: changed destination {location!r}"
-            assert elapsed < 3.5, f"{path}: exceeded dependency budget ({elapsed:.3f}s)"
+            assert elapsed < budget, f"{path}: exceeded {budget}s dependency budget ({elapsed:.3f}s)"
             return row, body
 
         def wait_http():
@@ -117,7 +119,9 @@ def check_dependencies():
             while time.monotonic() - start < 15:
                 row, _ = request("/readyz", (200, 503))
                 if row["status"] == 200:
-                    return round(time.monotonic() - start, 3)
+                    elapsed = time.monotonic() - start
+                    assert elapsed <= 15, f"readiness took {elapsed:.3f}s to recover, over the 15s bound"
+                    return round(elapsed, 3)
                 row["failed_operations"] = ["mongo ping"]
                 time.sleep(0.5)
             raise RuntimeError("readiness did not recover within 15s of MongoDB becoming healthy")
@@ -249,7 +253,7 @@ def check_dependencies():
                 second_code = create(second)
                 assert mongo('print("accessCount" in appdb.urls.findOne({_id:2}))') == "false", "new mapping has a count"
                 offline = metrics()
-                request("/r/" + second_code, 308, second, failed=("redis get", "redis set"))
+                request("/r/" + second_code, 308, second, failed=("redis get", "redis set"), budget=1)
                 fallback = metrics()
                 check_delta(offline, fallback, "cache_reads_total", 1, outcome="error")
                 check_delta(offline, fallback, "cache_fills_total", 1, outcome="error")
@@ -323,7 +327,7 @@ def check_dependencies():
                 assert started_offline["container"] != original["container"], "app was not recreated"
                 request("/readyz", 200)
                 before = metrics()
-                request("/r/" + second_code, 308, second, failed=("redis get", "redis set"))
+                request("/r/" + second_code, 308, second, failed=("redis get", "redis set"), budget=1)
                 fallback = metrics()
                 check_delta(before, fallback, "cache_reads_total", 1, outcome="error")
                 check_delta(before, fallback, "cache_fills_total", 1, outcome="error")
@@ -380,20 +384,24 @@ def check_dependencies():
             diagnostics = {}
             captures = {"app_process": app_state,
                         "metrics": lambda: [line for line in metrics_text().splitlines()
-                                            if line.startswith("smallchop_") and "_bucket{" not in line]}
+                                            if line.startswith("smallchop_") and "_bucket{" not in line],
+                        "app_log": lambda: safe_app_log(
+                            compose("logs", "--no-log-prefix", "--tail", "50", "app"), secrets)}
             for name, capture in captures.items():
                 try:
                     diagnostics[name] = capture()
                 except Exception as failure:  # Never replace the original error.
                     diagnostics[name] = f"unavailable: {type(failure).__name__}"
-            result.update(result="FAIL", error=str(error), diagnostics=diagnostics)
+            result.update(result="FAIL", error=str(error), stderr_tail=stderr_tail(error, secrets),
+                          diagnostics=diagnostics)
             raise
         finally:
             try:
                 compose("down", "--volumes")  # Only this newly created disposable project.
                 result["cleanup"] = "completed"
-            except Exception:
-                result.update(result="FAIL", cleanup="failed")
+            except Exception as failure:
+                result.update(result="FAIL", cleanup="failed",
+                              cleanup_stderr_tail=stderr_tail(failure, secrets))
                 raise
             finally:
                 # Preserve partial CI evidence on assertion errors; PASS requires cleanup too.

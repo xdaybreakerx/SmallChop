@@ -5,6 +5,7 @@ import io
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -55,6 +56,46 @@ class DependencyCheckTests(unittest.TestCase):
                 self.assertEqual([(p["phase"], p["result"]) for p in result["phases"]], [("baseline", "FAIL")])
                 self.assertIn("unavailable", result["diagnostics"]["app_process"])
                 self.assertTrue(any("down" in args and "--volumes" in args for args in calls))
+
+    def test_failure_keeps_redacted_stderr_and_allowlisted_app_log_before_cleanup(self):
+        noise = "".join(f"pull progress {number} {'.' * 200}\n" for number in range(100))
+        stderr = (noise + "\x1b[31mauth local_redis_password at mongodb://user:hunter2@mongo/db\x1b[0m\n"
+                  "GET https://example.com/path?token=abc#part failed\n")
+        app_log = "\n".join([
+            "panic: raw text is dropped",
+            json.dumps({"level": "ERROR", "msg": "required MongoDB startup failed", "reason": "dns",
+                        "error": "mongodb://user:hunter2@mongo"}),
+            json.dumps({"level": "INFO", "msg": "Error writing rate limit response: write tcp 10.0.0.9"}),
+        ])
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args)
+            if "up" in args:
+                raise subprocess.CalledProcessError(1, args, stderr=stderr)
+            if "down" in args:
+                raise subprocess.TimeoutExpired(args, 180, stderr=b"down stalled: local_app_password")
+            return app_log if "logs" in args else ""
+
+        output = io.StringIO()
+        with patch.object(check, "run", side_effect=run), contextlib.redirect_stdout(output):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                check.check_dependencies()
+        result = json.loads(output.getvalue())
+        tail = "\n".join(result["stderr_tail"])
+        self.assertLessEqual(len(tail), 2000)
+        self.assertLessEqual(len(result["stderr_tail"]), 20)
+        self.assertIn("auth [redacted] at mongodb://[redacted]@mongo/db", tail)
+        self.assertIn("GET https://example.com/path?[redacted] failed", tail)
+        self.assertEqual(result["cleanup_stderr_tail"], ["down stalled: [redacted]"])
+        self.assertEqual(result["diagnostics"]["app_log"], [
+            {"level": "ERROR", "msg": "required MongoDB startup failed", "reason": "dns"},
+            {"level": "INFO", "msg": "Error writing rate limit response"},
+        ])
+        for private in ["hunter2", "token=abc", "local_redis_password", "local_app_password", "10.0.0.9"]:
+            self.assertNotIn(private, output.getvalue())
+        self.assertLess(next(i for i, args in enumerate(calls) if "logs" in args),
+                        next(i for i, args in enumerate(calls) if "down" in args))
 
     def test_evidence_survives_a_later_phase_failure_and_separates_lifetimes(self):
         evidence = check.Evidence()

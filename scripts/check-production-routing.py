@@ -16,7 +16,8 @@ import tempfile
 import time
 import urllib.parse
 
-from compose_project import ROOT, exclusive, refuse_existing, run
+from compose_project import (ROOT, exclusive, passwords, refuse_existing, run,
+                             safe_app_log, sanitize, stderr_tail)
 
 PROJECT = "smallchop-local-routing-check"
 HOST = "smallchop.test"
@@ -94,6 +95,7 @@ def check_routing():
         values = settings()
         env = work / "test.env"
         env.write_text("".join(f"{key}={value}\n" for key, value in values.items()))
+        secrets = passwords(env.read_text())
         files = [work / "env.yml", work / "runtime.yml"]
         for path, content in zip(files, overrides(env)):
             path.write_text(content)
@@ -143,6 +145,7 @@ def check_routing():
 
             deadline = time.monotonic() + 30
             while True:
+                cause = None
                 try:
                     # Trust only this disposable CA; it appears once Caddy has issued locally.
                     context = ssl.create_default_context(cadata=compose("exec", "-T", "caddy", "cat", CADDY_ROOT_CERT))
@@ -151,9 +154,9 @@ def check_routing():
                         break
                     failure = f"status {status}"
                 except (OSError, http.client.HTTPException, subprocess.CalledProcessError) as error:
-                    failure = type(error).__name__
+                    failure, cause = type(error).__name__, error
                 if time.monotonic() > deadline:
-                    raise RuntimeError(f"/livez through Caddy did not become ready: {failure}")
+                    raise RuntimeError(f"/livez through Caddy did not become ready: {failure}") from cause
                 time.sleep(0.5)
             assert body == "live\n" and headers.get("X-Request-ID"), "/livez was not answered by the app"
             passed("/livez is served by the app through Caddy")
@@ -193,18 +196,26 @@ def check_routing():
             passed("the running app publishes no host port")
             result = {"result": "PASS", "project": PROJECT}
         except Exception as error:
-            result.update(result="FAIL", error=str(error))
-            try:
-                result["logs"] = compose("logs", "--no-color", "--tail", "50", "caddy", "app").splitlines()
-            except Exception as failure:  # Never replace the original error.
-                result["logs"] = f"unavailable: {type(failure).__name__}"
+            diagnostics = {}
+            captures = {"app_log": lambda: safe_app_log(
+                            compose("logs", "--no-log-prefix", "--tail", "50", "app"), secrets),
+                        "caddy_log": lambda: sanitize(
+                            compose("logs", "--no-color", "--tail", "50", "caddy"), secrets).splitlines()}
+            for name, capture in captures.items():
+                try:
+                    diagnostics[name] = capture()
+                except Exception as failure:  # Never replace the original error.
+                    diagnostics[name] = f"unavailable: {type(failure).__name__}"
+            result.update(result="FAIL", error=str(error), stderr_tail=stderr_tail(error, secrets),
+                          diagnostics=diagnostics)
             raise
         finally:
             try:
                 compose("down", "--volumes")  # Only this newly created disposable project.
                 result["cleanup"] = "completed"
-            except Exception:
-                result.update(result="FAIL", cleanup="failed")
+            except Exception as failure:
+                result.update(result="FAIL", cleanup="failed",
+                              cleanup_stderr_tail=stderr_tail(failure, secrets))
                 raise
             finally:
                 result["checks"] = checks

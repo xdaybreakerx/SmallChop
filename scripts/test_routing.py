@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -51,6 +52,34 @@ class RoutingCheckTests(unittest.TestCase):
         self.assertEqual(result["error"], "synthetic setup failure")
         self.assertEqual(len(result["checks"]), 1)
         self.assertTrue(any("down" in args and "--volumes" in args for args in calls))
+
+    def test_failure_keeps_redacted_stderr_and_logs_before_cleanup(self):
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args)
+            if "config" in args:
+                return json.dumps(caddy_only())
+            if "up" in args:
+                raise subprocess.CalledProcessError(1, args, stderr="unhealthy: local_redis_password")
+            if "logs" in args and "caddy" in args:
+                return "caddy-1 | dial https://user:hunter2@app:8080 local_app_password"
+            if "logs" in args:
+                return json.dumps({"msg": "server exited", "error": "hunter2"})
+            return ""
+
+        output = io.StringIO()
+        with patch.object(check, "run", side_effect=run), contextlib.redirect_stdout(output):
+            with self.assertRaises(subprocess.CalledProcessError):
+                check.check_routing()
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["stderr_tail"], ["unhealthy: [redacted]"])
+        self.assertEqual(result["diagnostics"], {
+            "app_log": [{"msg": "server exited"}],
+            "caddy_log": ["caddy-1 | dial https://[redacted]@app:8080 [redacted]"],
+        })
+        self.assertNotIn("hunter2", output.getvalue())
+        self.assertIn("down", calls[-1])
 
     def test_published_app_ports_and_host_networking_are_rejected(self):
         check.check_publication(caddy_only())

@@ -74,7 +74,7 @@ A counter series exists only after its first request, so healthy traffic has no 
 | --- | --- |
 | Traffic, no 5xx series | `0` |
 | Traffic with errors | 5xx share of the same routes |
-| Application restart | `rate` handles the counter reset; see the first limit below |
+| Application restart | `rate` handles the counter reset; see the restart limit below |
 | Series present, no requests in the window | `NaN` (undefined) |
 | Scrape unavailable | Older samples still answer until they leave the 5-minute window; then empty |
 | Target never scraped or not configured | Empty |
@@ -91,7 +91,8 @@ absent(up{job="smallchop"})
 
 Limits of these class-based counters as an availability measure:
 
-- `rate` cannot see increments that happened before a series was first scraped. The first 5xx after each process start creates its series, so it is missed, and a single isolated error can read as `0`.
+- `rate` cannot see increments that happened before a series was first scraped. Each `route`/`method`/`status_class` series is created by its first request, so a whole burst of 5xx on a previously error-free route and method can land before the next scrape and read as `0`.
+- After a restart, the window can still hold samples from the previous process. A lower new value is then treated as a counter reset and counted from zero, but an equal or higher one is indistinguishable from the old series, so only the difference is counted.
 - Only requests the app completes are counted. Caddy 502s while the app is down, TLS or network failures, and requests lost when the process exits are invisible.
 - `5xx` does not separate 500 from 503, and a caller that gave up can still be recorded as 503.
 - `4xx`, including 429 rate limiting, stays in the denominator and is not counted as an error.
@@ -138,15 +139,15 @@ One app process stays up through both outages and both recoveries. Its container
 | Phase | App process | What it establishes |
 | --- | --- | --- |
 | `baseline` | Original | Live/ready, cold miss/fill, warm hit, exact `Location` and native Redis value |
-| `redis_outage` | Original | Ready stays 200; a mapping created now redirects from MongoDB, with one get and one set failure |
+| `redis_outage` | Original | Ready stays 200; a mapping created now redirects from MongoDB within 1s, with one get and one set failure |
 | `redis_recovery` | Original | That mapping misses, fills Redis with the exact destination, then hits |
 | `mongo_outage` | Original | Live 200, ready 503, cached redirect 308; cold redirect and creation return 503 with matching failure counters |
 | `mongo_recovery` | Original | Ready returns within 15s of MongoDB being healthy; a cold lookup and a creation succeed |
-| `redis_offline_startup` | New, started without Redis | Serves from MongoDB, then fills and hits once Redis starts |
+| `redis_offline_startup` | New, started without Redis | Serves from MongoDB within 1s, then fills and hits once Redis starts |
 | `required_mongo_startup` | New, started without MongoDB | Exits non-zero within the startup bound and logs the startup failure |
 | `restored_startup` | New | Mappings are read from MongoDB and the legacy access count is unchanged |
 
-Every request must return a server-generated ID whose completion log matches its status and whose dependency warnings match the expected operations exactly. The JSON result groups requests and counter deltas by phase. `app_lifetime` marks which process they belong to; counters and logs are not compared across lifetimes. A failed run keeps the completed phases, marks the failing one and records the app process state and current counters under `diagnostics`.
+Every request must return a server-generated ID whose completion log matches its status and whose dependency warnings match the expected operations exactly. The JSON result groups requests and counter deltas by phase. `app_lifetime` marks which process they belong to; counters and logs are not compared across lifetimes. Other requests have a 3.5s budget. A failed run keeps the completed phases and marks the failing one. Before cleanup it records the app process state, current counters and allowlisted app log fields under `diagnostics`, and a redacted, bounded tail of a failed Docker command's stderr under `stderr_tail`.
 
 ## Production routing check
 
@@ -158,7 +159,9 @@ python3 scripts/check-production-routing.py > /tmp/smallchop-routing-check.json
 
 It runs `deploy/docker-compose.yml` with the unmodified `deploy/caddy/Caddyfile`, disposable example credentials and the test host `smallchop.test`. Setting `EMAIL=internal` turns `tls {$EMAIL}` into Caddy's internal CA, so no public certificate is requested; the check trusts only that generated root. Test-only overrides bind Caddy's port 443 to a free loopback port and wait for MongoDB before starting the app. No DNS or hosts-file change is needed.
 
-It proves that `/livez`, the form, creation and redirects work through Caddy; `/readyz` returns 404 from Caddy without reaching the app; `/metrics` returns 404; readiness and metrics are served on the backend network; scrapes leave application request counters unchanged; and Compose publishes neither app port. It uses subnet `172.30.84.0/29`, refuses existing resources for `smallchop-local-routing-check` and removes only what it creates. It does not test DNS, public certificates, firewalls or a live host.
+It proves that `/livez`, the form, creation and redirects work through Caddy; `/readyz` returns 404 from Caddy without reaching the app; `/metrics` returns 404; readiness and metrics are served on the backend network; scrapes leave application request counters unchanged; and Compose publishes neither app port. It uses subnet `172.30.84.0/29`, refuses existing resources for `smallchop-local-routing-check` and removes only what it creates. It tests HTTPS only: port 80, including any HTTP-to-HTTPS redirect, is not exercised. It does not test DNS, public certificates, firewalls or a live host.
+
+A failed run records the same `stderr_tail` as the recovery check and, under `diagnostics`, allowlisted app log fields and a redacted tail of the Caddy log.
 
 ## Continuous integration
 
