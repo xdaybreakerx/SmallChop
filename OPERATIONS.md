@@ -183,7 +183,7 @@ The local stack forwards `/readyz`, so it cannot show what the production Caddyf
 python3 scripts/check-production-routing.py > /tmp/smallchop-routing-check.json
 ```
 
-It runs `deploy/docker-compose.yml` with the unmodified `deploy/caddy/Caddyfile`, disposable example credentials and the test host `smallchop.test`. Setting `EMAIL=internal` turns `tls {$EMAIL}` into Caddy's internal CA, so no public certificate is requested; the check trusts only that generated root. Test-only overrides bind Caddy's port 443 to a free loopback port and wait for MongoDB before starting the app. No DNS or hosts-file change is needed.
+It runs `deploy/docker-compose.yml` with the unmodified `deploy/caddy/Caddyfile`, disposable example credentials and the test host `smallchop.test`. Setting `EMAIL=internal` turns `tls {$EMAIL}` into Caddy's internal CA, so no public certificate is requested; the check trusts only that generated root. Test-only overrides use the local stack’s MongoDB 9.0.9 for hosted Ubuntu kernel compatibility, bind Caddy's port 443 to a free loopback port and wait for MongoDB before starting the app. No DNS or hosts-file change is needed.
 
 It proves that `/livez`, the form, creation and redirects work through Caddy; `/readyz` returns 404 from Caddy without reaching the app; `/metrics` returns 404; readiness and metrics are served on the backend network; scrapes leave application request counters unchanged; and Compose publishes neither app port. It uses subnet `172.30.84.0/29`, refuses existing resources for `smallchop-local-routing-check` and removes only what it creates. It tests HTTPS only: port 80, including any HTTP-to-HTTPS redirect, is not exercised. It does not test DNS, public certificates, firewalls or a live host.
 

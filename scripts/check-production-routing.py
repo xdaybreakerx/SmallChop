@@ -73,6 +73,8 @@ def overrides(env):
       mongo: {condition: service_healthy}
       redis: {condition: service_started}
   mongo:
+    # Match compose.local.yml. MongoDB 9.0.2 rejects the hosted Ubuntu kernel (SERVER-131779).
+    image: mongo:9.0.9
     healthcheck:
       test:
         - CMD-SHELL
