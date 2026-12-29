@@ -1,0 +1,25 @@
+package observability
+
+import (
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// Per-request middleware cost around a trivial redirect; output is discarded.
+func Benchmark39(b *testing.B) {
+	o := New(slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/r/", func(w http.ResponseWriter, r *http.Request) {
+		o.CacheRead(r.Context(), "hit")
+		http.Redirect(w, r, "https://example.com/x", http.StatusPermanentRedirect)
+	})
+	h := o.HTTP(mux)
+	r := httptest.NewRequest("GET", "/r/abc", nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+}

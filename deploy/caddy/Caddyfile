@@ -1,4 +1,6 @@
 {$DOMAIN_NAME} {
+	# Readiness pings MongoDB without a rate limit; keep it on the internal network.
+	respond /readyz 404
 	reverse_proxy app:8080 {
 		# One ingress hop: overwrite caller-supplied forwarding chains.
 		header_up X-Forwarded-For {remote_host}
