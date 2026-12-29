@@ -86,5 +86,6 @@ Local Compose is the supported way to run SmallChop. Before running the manual [
 
 - [Annis Souames's tutorial](https://getstream.io/blog/url-shortener/) informed the original Go, HTMX and Redis implementation.
 - [This Stack Overflow discussion](https://stackoverflow.com/questions/742013/how-do-i-create-a-url-shortener) informed the short-code algorithm.
+- [Tyler Langlois's Caddy vs. Nginx comparison](https://blog.tjll.net/reverse-proxy-hot-dog-eating-contest-caddy-vs-nginx/) inspired the choice of Caddy and the performance testing.
 
 Contributions are welcome through [pull requests](CONTRIBUTING.md#submit-a-pull-request). SmallChop is available under the [MIT License](LICENSE).
