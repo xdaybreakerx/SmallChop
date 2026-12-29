@@ -1,16 +1,21 @@
 # Application redirect benchmarks
 
-This suite issues a fixed offered rate of GET requests to `/r/{code}` through a
-local HTTP origin. Each response must be **308 with the exact expected Location**;
-redirects are never followed. The workload cycles uniformly through known mappings.
+This suite sends GET requests to `/r/{code}` on a local HTTP origin at a fixed rate.
+Every response must be a **308 with the exact expected Location**. Redirects are never
+followed. Requests cycle evenly through a known set of links.
 
 ## Requirements and quick run
 
-Use Python 3.10+ on macOS/Linux, Docker with Compose **2.24.4+**, and **k6 2.3.0**
-(pinned in [.k6-version](.k6-version)). Download the
-appropriate binary from the [official release](https://github.com/grafana/k6/releases/tag/v2.3.0)
-and verify its published checksum. The runner checks the version and disables usage
-reporting. No cloud account or root environment files are required.
+You need macOS or Linux with:
+
+- Python 3.10+
+- Docker with Compose **2.24.4+**
+- **k6 2.3.0**, pinned in [.k6-version](.k6-version). Download it from the
+  [official release](https://github.com/grafana/k6/releases/tag/v2.3.0) and verify its
+  published checksum.
+
+The runner checks the k6 version and turns off usage reporting. You don't need a cloud
+account or root environment files.
 
 Run the full comparison from the repository root:
 
@@ -18,14 +23,16 @@ Run the full comparison from the repository root:
 python3 benchmarks/suite.py --k6 /path/to/k6
 ```
 
-This builds one app image, creates a fresh dedicated Compose project, seeds 1,000
-deterministic mappings, and compares Mongo-only with Mongo-plus-Redis at **100, 500,
-and 1,000 offered requests/second**, with **three repetitions** and **30 seconds of
-measurement** per point. Each point starts a fresh app process using that same image,
-warms every fixture, then runs a separate five-second offered-rate warm-up. MongoDB
-is warmed in both modes; cached measurements use warmed Redis. Pair order alternates
-across repetitions and rate points. Expect roughly 9 minutes of measurement plus
-build/startup/warm-up overhead.
+This builds one app image, starts a fresh Compose project and seeds 1,000 fixed links. It
+compares MongoDB alone (`mongo-only`) with MongoDB plus a warm Redis cache (`mongo-redis`):
+
+- **Rates:** 100, 500 and 1,000 offered requests/second
+- **Runs:** three repetitions of 30 seconds for each rate and mode
+- **Order:** the mode that runs first alternates across repetitions and rates
+
+Each point starts a fresh app process from the same image. The suite requests every link
+once, then runs a separate five-second warm-up at the offered rate. This warms MongoDB in
+both modes. Expect about 9 minutes of measurement, plus build, startup and warm-up time.
 
 For a short integration check:
 
@@ -33,35 +40,46 @@ For a short integration check:
 python3 benchmarks/suite.py --check --k6 /path/to/k6
 ```
 
-This checks 64 mappings at 20/40 offered RPS, two repetitions and two-second
-measurements. These short checks establish reproducibility/correctness, not portfolio
-performance figures. CI runs them with the mock harness and qualification tests;
-it has no performance threshold on shared runners.
+This uses 64 links at 20 and 40 requests/second, with two repetitions of two seconds. It
+checks that the suite works and redirects are correct. Don't quote its latency figures. CI
+runs it with the harness and qualification tests, without a performance threshold.
 
-The suite supplies disposable example credentials and temporary env files, loopback
-ingress, `172.30.83.0/29` for the proxy network, and a dedicated Mongo volume. Default
-project: `smallchop-local-benchmark`; existing resources are refused. A local lock
-prevents two runs sharing that project. Only newly created project resources are
-removed in cleanup, including after failures. Run one suite at a time per Docker
-engine; the fixed proxy subnet must not overlap another Docker/VPN network. By default only Caddy publishes a loopback port.
-With `--ingress direct`, [the direct override](direct.yml) excludes Caddy and
-publishes the same loopback binding on Go. Neither mode publishes database ports.
+### Isolation and limits
 
-The [Compose override](compose.yml) defaults each service to one CPU; memory limits are
-512 MiB app, 1 GiB MongoDB, 256 MiB Redis and 256 MiB Caddy. MongoDB's WiredTiger cache
-is 0.25 GiB; Redis's maxmemory is 128 MiB with no eviction. Both modes keep Redis
-running. Benchmark-only redirect rate/burst are the greater of 10× the largest offered
-rate and 2× the dataset size, recorded in each point's effective app configuration.
-Normal application limiter defaults stay unchanged.
+The suite uses temporary example credentials, a loopback port, its own MongoDB volume and the
+`smallchop-local-benchmark` project. It refuses to reuse existing resources, and a local lock
+prevents two runs from sharing a project. Cleanup removes only what the suite created, even
+after a failure.
 
-Use `--caddy-cpus 2` to raise just the proxy limit. The default is 1.
-Direct ingress rejects this option. The suite checks Docker CPU limits at startup
-and for every measured point. Use `--mode mongo-only` or `--mode mongo-redis`
-to isolate one backend. The default `both` alternates order and enables paired
-comparisons. See [Dione qualification runs](qualification.md) for matched commands,
-failure interpretation and limits on the conclusions.
+Run one suite at a time per Docker engine. Its proxy subnet, `172.30.83.0/29`, must not
+overlap another Docker or VPN network.
 
-Customize a rate sweep or longer measurements:
+The [Compose override](compose.yml) sets these limits. Redis runs in both modes.
+
+| Service | CPU | Memory | Cache limit |
+| --- | ---: | ---: | --- |
+| App | 1 | 512 MiB | |
+| MongoDB | 1 | 1 GiB | 0.25 GiB WiredTiger cache |
+| Redis | 1 | 256 MiB | 128 MiB `maxmemory`, no eviction |
+| Caddy | 1 by default | 256 MiB | |
+
+The suite raises the redirect rate limit and burst so they don't affect the test. Both are set
+to 10× the highest offered rate or 2× the number of links, whichever is greater. Each point
+records the values used. The app's normal defaults do not change.
+
+### Options
+
+| Option | Effect |
+| --- | --- |
+| `--ingress direct` | Bypasses Caddy and publishes the Go app on the loopback port, using [direct.yml](direct.yml) |
+| `--caddy-cpus 2` | Raises Caddy's CPU limit. Cannot be combined with `--ingress direct` |
+| `--mode mongo-only` or `--mode mongo-redis` | Runs one mode. The default, `both`, is needed for paired comparisons |
+| `--vus` | Sets the fixed number of k6 virtual users. The default is 100 |
+
+By default only Caddy publishes a port. Neither ingress mode publishes a database port. The
+suite checks Docker's CPU limits at startup and at every measured point.
+
+To set your own rates or run longer:
 
 ```sh
 python3 benchmarks/suite.py --k6 /path/to/k6 \
@@ -69,18 +87,26 @@ python3 benchmarks/suite.py --k6 /path/to/k6 \
   --repetitions 3 --dataset 1000 --vus 200
 ```
 
-`--vus` is a fixed generator budget, default 100. The report separates warm-up and measurement drops. Each phase starts a new k6 process and collects its own container samples. Failed warm-ups/measurement points
-remain in the evidence and do not qualify for comparisons. An error after stack
-startup begins stops the suite and still writes an incomplete report. Exit zero means all planned
-points qualified; nonzero means failed/incomplete evidence, not necessarily a broken
-service. Inspect it before changing the rate or generator budget.
+See the [Dione qualification runs](qualification.md) for worked commands, failed runs and the
+limits of their conclusions.
+
+### Failed runs
+
+Warm-up and measurement use separate k6 processes and container samples. The report lists
+their dropped iterations separately. A failure in either phase stays in the evidence and
+disqualifies that point.
+
+An error after stack startup begins stops the suite but still writes an incomplete report.
+The suite exits with zero only when every planned point qualifies. A nonzero exit means the
+evidence failed or is incomplete; the service itself may be fine. Read the report before
+changing the rate or number of virtual users.
 
 ## Individual existing-app workload
 
-Create mappings in your disposable local application, then put their actual codes
-and destinations in a JSON array matching [fixtures.example.json](fixtures.example.json).
-The example illustrates the format; the harness does not create these mappings.
-Keep private fixture files inside the ignored `benchmarks/results/` directory.
+Use `run.py` to test an app that is already running. First create links in your disposable
+local app. Then put their codes and destinations in a JSON array like
+[fixtures.example.json](fixtures.example.json). The harness does not create the links for you.
+Keep private fixture files in the ignored `benchmarks/results/` directory.
 
 ```sh
 python3 benchmarks/run.py \
@@ -90,35 +116,34 @@ python3 benchmarks/run.py \
   --label local-smoke --rate 5 --duration 10 --vus 5
 ```
 
-Run from any directory. Targets are restricted to loopback HTTP origins. The default
-rate is below the application's normal single-client redirect allowance; higher
-rates need an explicitly recorded benchmark-only limiter configuration. A 429 fails
-correctness; it is never counted as a successful redirect. Ambient `K6_*` variables
-are removed so they cannot silently change the archived configuration.
+The target must be a loopback HTTP origin. The default of 5 requests/second is below the app's
+normal redirect limit. For higher rates, raise the limit for the benchmark and record the
+change. A 429 counts as a failure. The runner removes `K6_*` variables from the environment so
+they cannot change the recorded configuration.
 
-The runner creates a unique ignored `benchmarks/results/<UTC timestamp>/` directory.
-Use `--output /path/to/new-directory` to select another location; existing directories
-are refused. Results contain:
+Results go to a new `benchmarks/results/<UTC timestamp>/` directory. Use
+`--output /path/to/new-directory` to choose another. Existing directories are refused.
 
-- `run.json`: workload, label, k6 version, harness revision/dirty state, script hash,
-  timestamps and exit code. The harness revision does **not** establish the revision
-  of the running application.
-- `fixtures.json`: the exact workload inputs.
-- `summary.json`: k6 metrics, latency percentiles, redirect checks, 429/5xx/transport
-  error counts and thresholds.
-- `console.log`: generator diagnostics, including scheduling warnings.
-- `resources.jsonl`: Docker CPU/memory/network snapshots when the suite supplies
-  its container IDs; `resources.log` records sampler diagnostics. These are samples,
-  not averages; very short checks may have few/no samples. `run.json` also records
-  generator CPU time.
+- `run.json`: workload, label, k6 version, harness revision and whether it had uncommitted
+  changes, script hash, timestamps, exit code and generator CPU time. The harness revision
+  does **not** identify the running app's revision.
+- `fixtures.json`: the exact links used.
+- `summary.json`: k6 metrics, latency percentiles, redirect checks, thresholds, and counts of
+  429s, 5xx responses and transport errors.
+- `console.log`: k6 output, including scheduling warnings.
+- `resources.jsonl`: Docker CPU, memory and network samples when the suite supplies container
+  IDs. These are snapshots, not averages, and short runs may have few or none.
+  `resources.log` holds errors from the sampler.
 
-Exit zero requires every redirect to pass, at least one successful redirect, no HTTP
-failures and no dropped iterations. Use `successful_redirect_duration` for validated
-response latency; `http_req_duration` also includes errors. Inspect the status metrics
-(`rate_limited_redirects`, `server_error_redirects`, `transport_errors`) and
-`successful_redirects` count alongside latency. There is no arbitrary performance
-threshold yet. Dropped iterations invalidate a matched offered-rate comparison and
-can reflect insufficient VUs or generator resources as well as slow responses.
+A zero exit requires at least one successful redirect, every redirect correct, no HTTP failures
+and no dropped iterations. There is no latency threshold.
+
+Use `successful_redirect_duration` for the latency of correct responses, because
+`http_req_duration` also includes errors. Read it alongside `successful_redirects`,
+`rate_limited_redirects`, `server_error_redirects` and `transport_errors`.
+
+Dropped iterations mean k6 did not send the offered rate, so the run cannot be compared with
+others at that rate. The cause can be slow responses, too few virtual users or a busy generator.
 
 ## Check the harness
 
@@ -127,75 +152,91 @@ python3 benchmarks/check-harness.py --k6 /path/to/k6
 python3 -m unittest discover -s benchmarks -p 'test_*.py' -v
 ```
 
-This runs the actual k6 script against a disposable Python HTTP server on a random
-loopback port. It verifies exact destinations/escaping/fragments, no destination
-fetches, nonzero exits for wrong Location, wrong status, 429, 503, timeouts and dropped
-iterations, plus input/output protection. It does not run the application or measure
-MongoDB/Redis performance. Add `--output /path/to/new-directory` to retain mock evidence.
+The first command runs the real k6 script against a temporary Python server on a random
+loopback port. It checks that:
+
+- Destinations match exactly, including escaping and fragments, and are never fetched.
+- A wrong Location, wrong status, 429, 503, timeout or dropped iteration causes a nonzero exit.
+- Invalid input is rejected and existing output is not overwritten.
+
+The second runs the qualification and isolation unit tests. Neither runs the app or measures
+MongoDB or Redis performance. Add `--output /path/to/new-directory` to the first command to
+keep its evidence.
 
 ## Mongo-only versus Mongo-plus-Redis comparison
 
-`suite.py` sets `CACHE_ENABLED=false` for Mongo-only and `true` for the cached mode.
-False bypasses startup/read/fill completely; defaults remain enabled. `run.py --label`
-is annotation only and never configures an existing app.
+`suite.py` sets `CACHE_ENABLED=false` for `mongo-only`, which skips the Redis startup check,
+reads and fills. It sets `true` for `mongo-redis`. In `run.py`, `--label` is only a note and
+never configures the app.
 
-Before/after each measurement, the suite snapshots read-operation counts for MongoDB's
-`urls` collection using [`$collStats`](https://www.mongodb.com/docs/manual/reference/operator/aggregation/collstats/)
-and Redis [INFO](https://redis.io/docs/latest/commands/info/) GET/SET calls and keyspace
-hits/misses. Each `$collStats` aggregation itself counts as one collection read;
-the suite calibrates this before load and subtracts exactly the before-snapshot's
-single read from the delta. Raw snapshots and the adjustment are preserved. A known
-unrelated-collection find verifies that only the diagnostic global Mongo counter
-changes. Unexpected extra reads of `urls` still disqualify the point.
+The suite reads backend counters before and after each measurement to confirm which path the
+requests took. A point qualifies only if the counters match:
 
-No probes run during the HTTP measurement. Health checks use pings/page requests,
-not collection reads. Mongo's instance-wide find counter is diagnostic only because
-it can include internal maintenance and other namespaces. Redis counters are
-instance-wide; use this suite's dedicated instances, never a shared database/cache.
+| Per HTTP request | `mongo-only` | `mongo-redis` |
+| --- | ---: | ---: |
+| Reads of the MongoDB `urls` collection, adjusted | 1 | 0 |
+| Redis GETs and hits | 0 | 1 |
+| Redis misses and SETs | 0 | 0 |
 
-A qualified Mongo-only point requires exactly one adjusted URL-collection read per HTTP request and no cache
-GET/SET/hits/misses. A qualified warm-cache point requires one Redis hit per request,
-zero misses/fills and zero adjusted URL-collection reads. Both require valid redirects, no HTTP failures
-or dropped iterations, and no counter reset/restart. Counter disagreements invalidate
-the point even when its redirects are correct.
+Both modes also require correct redirects, no HTTP failures or dropped iterations, and no
+counter reset or restart. Wrong counters disqualify a point even when every redirect is correct.
+
+**MongoDB counts** come from
+[`$collStats`](https://www.mongodb.com/docs/manual/reference/operator/aggregation/collstats/).
+Each `$collStats` call counts as one collection read, so the suite subtracts exactly one: the
+read made by the "before" snapshot. It confirms this adjustment before applying load and keeps
+the raw snapshots. It also reads an unrelated collection to show that only MongoDB's global
+counter changes. That global find counter is diagnostic only, because it can include internal
+maintenance and other collections. Any unexpected read of `urls` disqualifies the point.
+
+**Redis counts** come from [INFO](https://redis.io/docs/latest/commands/info/) and cover the
+whole instance. Use the suite's own instances, never a shared database or cache.
+
+No counter probes run during the measurement. Container health checks use pings and `/livez`,
+which do not read the collection.
 
 ## Results and interpretation
 
-Full-suite output is an ignored `benchmarks/results/suite-<timestamp>/` directory:
+A full run writes to an ignored `benchmarks/results/suite-<timestamp>/` directory:
 
-- `suite.json`: plan, point qualification/reasons, source revision/dirty state, app
-  source digest, image IDs/limits, fixture digest and Docker/generator context.
-- `seed.json` and `fixtures.json`: deterministic dataset and actual Mongo indexes.
-- `counter-calibration.json`: raw snapshots proving the single stats-probe read and
-  exclusion of an unrelated collection find.
-- Point directories: raw workload outputs plus `backend.json` snapshots and
-  `application.json` effective non-sensitive configuration/image IDs, and `app.log`
-  diagnostics from that app process. Separate
-  `*-warmup/` directories are excluded from measurements.
-- `comparison.json` and `comparison.md`: per-rate/mode results, median/min/max run p95,
-  successful RPS, and median paired p95 change where all repetitions qualify.
-- `lifecycle.log`: stack build/startup/cleanup diagnostics.
+- `suite.json`: plan, qualification results and reasons, source revision and whether it had
+  uncommitted changes, app source hash, image IDs and limits, fixture hash, and Docker and
+  generator details.
+- `seed.json` and `fixtures.json`: the seeded links and actual MongoDB indexes.
+- `counter-calibration.json`: the raw snapshots behind the MongoDB read adjustment.
+- One directory per point: the workload output, `backend.json` counter snapshots,
+  `application.json` with non-sensitive settings and image IDs, and the app process's `app.log`.
+  Separate `*-warmup/` directories are excluded from measurements.
+- `comparison.json` and `comparison.md`: median, minimum and maximum run p95 and successful
+  requests/second for each rate and mode. The median paired p95 change appears only where every
+  repetition qualifies.
+- `lifecycle.log`: stack build, startup and cleanup output.
 
-Rebuild the derived report without rerunning the stack:
+Rebuild the report without rerunning the stack:
 
 ```sh
 python3 benchmarks/report.py /path/to/suite-output
 ```
 
-The report's median run p95 is **not** a percentile over pooled requests. Successful
-RPS is valid completions divided by configured measurement seconds, allowing in-flight
-completion during grace. The highest qualified tested rate is a tested point, not
-maximum capacity; no latency SLO is imposed. Preserve failed points and resource
-context when discussing saturation. Run longer repetitions on a quiet host before
-using figures in a resume/case study; the suite cannot eliminate shared-host or
-load-generator contention. Commit/review the application revision first so the final
-evidence identifies reproducible code. No improvement is assumed or required.
+When reading or quoting results:
 
-A warm-cache result describes that workload; it does not guarantee an improvement
-for cold/mixed traffic. Mock output is harness evidence only. Preserve the historical
-wrk results separately from this method.
+- The median run p95 is **not** a percentile over all requests pooled together.
+- Successful requests/second is valid completions divided by the configured duration. Requests
+  still in flight at the end may finish during the grace period and are counted.
+- The highest qualified rate is the highest one tested, not maximum capacity. The suite sets no
+  latency target.
+- A warm-cache result says nothing about cold or mixed traffic, and Redis may not improve every
+  workload.
+- Harness checks against the mock server are not performance results.
+- The host and load generator share resources, and the suite cannot remove that effect. Use
+  longer runs on a quiet host before publishing figures.
+- Commit and review the app first, so the evidence points to reproducible code.
+- Keep failed points and resource data when discussing saturation.
+- Keep the older wrk results separate, because they used a different method.
 
-The workload uses k6's [constant-arrival-rate executor](https://grafana.com/docs/k6/latest/using-k6/scenarios/executors/constant-arrival-rate/),
+The k6 script uses the
+[constant-arrival-rate executor](https://grafana.com/docs/k6/latest/using-k6/scenarios/executors/constant-arrival-rate/),
 [redirect controls](https://grafana.com/docs/k6/latest/using-k6/http-requests/#follow-redirects),
-and [thresholds](https://grafana.com/docs/k6/latest/using-k6/thresholds/) so failed
-checks affect the exit code. Results use [custom summary output](https://grafana.com/docs/k6/latest/results-output/end-of-test/custom-summary/).
+[thresholds](https://grafana.com/docs/k6/latest/using-k6/thresholds/), so failed checks affect the
+exit code, and a
+[custom summary](https://grafana.com/docs/k6/latest/results-output/end-of-test/custom-summary/).

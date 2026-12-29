@@ -1,94 +1,90 @@
 # SmallChop
 
-SmallChop is a containerized Go URL shortener with an HTMX interface, MongoDB persistence, Redis caching, and Caddy ingress. It runs one Go application service alongside its database, cache, and reverse proxy using Docker Compose.
+SmallChop is a URL shortener written in Go. It stores links in MongoDB, caches redirects in Redis and runs behind Caddy. Docker Compose starts the whole stack locally.
 
-The project demonstrates HTTP request handling, cache-aside reads, proxy trust configuration, and repeatable local development. Tests and local integration checks cover the behavior described below.
+The [Dione study](benchmarks/dione/README.md) measures how much request logging and metrics slow it down. The [results](#benchmarks) are summarized below.
 
-For setup and troubleshooting, see the [contribution guide](CONTRIBUTING.md#running-locally).
+## Quick start
 
-## Stack
+You need Git and Docker with Compose v2.20 or later. The smoke check also needs Python 3.
 
-| Component | Role |
-| --- | --- |
-| Go | HTTP handlers, short-code encoding, and repository integration |
-| HTMX and Go templates | Form submission and server-rendered results |
-| MongoDB | Persistent URL mappings and sequential IDs |
-| Redis | Cached redirect destinations with a one-hour TTL |
-| Caddy | Public ingress and production TLS; loopback HTTP locally |
-| Docker Compose | Single-host application and dependency deployment |
-| GitHub Actions | Formatting, lint, race tests, fuzz checks, and manual delivery workflow |
-
-Version details and development commands are in the [contribution guide](CONTRIBUTING.md#development-checks-and-dependency-baseline).
-
-## Architecture and request flow
-
-Caddy is the only service with published host ports. A dedicated proxy network connects it to the Go application; MongoDB and Redis use the backend network. The app trusts forwarded client identity only from Caddy's configured IP.
-
-| Route | Behavior |
-| --- | --- |
-| `GET /` | Renders the shortening form |
-| `POST /shorten` | Validates one destination, stores or reuses a MongoDB mapping, and returns a link using the configured public origin |
-| `GET /r/{code}` | Resolves a destination from Redis or MongoDB and returns a 308 redirect |
-
-Redis caches destinations loaded from MongoDB. Cache hits return the destination directly; cache misses or cache errors use one MongoDB lookup and a best-effort cache fill. Missing mappings return 404, and unavailable storage returns 503.
-
-The diagrams below provide an overview of the components and routes.
-
-![Component overview](docs/assets/high-level.png)
-
-![Application routes](docs/assets/routes.png)
-
-The deployment configuration uses Docker Compose for a single host. Keeping one Go application alongside its database, cache, and reverse proxy makes the deployment proportionate to this project's scope.
-
-## Verified behavior
-
-- Real handler and route tests cover URL creation, redirects, invalid inputs, body limits, and unsupported methods. Valid HTTP(S) destinations retain their escaping, query strings, and fragments. Generated links use an explicit public origin rather than the request's Host header.
-- Short-code tests cover canonical positive IDs, invalid characters, overflow, and round trips; CI also runs bounded fuzz checks.
-- Creation and redirects have separate configurable limits. Middleware tests and an isolated Caddy integration check verified independent client allowances and resistance to forged forwarding headers from untrusted peers.
-- Fresh local Compose startup, create/redirect smoke checks through Caddy, and persistence across a retained-volume restart were verified in disposable projects. Local startup checks cover authenticated dependencies and HTTP availability.
-
-See the [request contract and configuration](CONTRIBUTING.md#request-behavior-and-configuration) for exact limits and status behavior, and the [local smoke commands](CONTRIBUTING.md#running-locally) to reproduce the basic flow.
-
-## Benchmarks and reliability
-
-[The Dione study](benchmarks/dione/README.md) compares the baseline, full request logging and sampled logging. All 24 final runs passed correctness and load checks. Tail latency still exceeded the predeclared regression thresholds at 5,000 and 11,000 requests/s.
-
-During a simulated Redis outage with stalled log output, all 60,002 redirects succeeded across two runs, while about 48% of warnings were lost. The [operations guide](OPERATIONS.md) explains Docker logging, metrics and recovery checks.
-
-## CI and delivery
-
-[CI](.github/workflows/go-ci.yml) runs on pull requests and pushes to `main`. It rejects Go formatting changes, validates local Compose configuration and helper syntax, runs golangci-lint, `go vet`, race-enabled tests and the script unit tests, and exercises bounded encoding/decoding fuzz targets. Coverage is uploaded as a diagnostic artifact. Local commit hooks run formatting, lint, and tests.
-
-[CD](.github/workflows/go-cd.yml) requires manual dispatch. It builds and publishes a Docker Hub image, then connects to the configured host, pulls `main` and the image, appends environment configuration, and restarts the Compose stack.
-
-See the [deployment configuration](CONTRIBUTING.md#deployment-configuration) for environment setup and Compose commands.
-
-## Repository layout
-
-```text
-cmd/server/                 Application entry point
-internal/                   Go packages, tests, and HTML templates
-deploy/
-  docker-compose.yml        Production Compose configuration
-  compose.local.yml         Disposable local Compose configuration
-  caddy/                    Production and local Caddyfiles
-  mongo/                    MongoDB initialization script
-  env/                      Example environment files
-scripts/                    Local lifecycle and HTTP smoke helpers
-docs/assets/                Published architecture diagrams
-docs/bruno/                 API request collection
-.github/workflows/          CI and manual CD
-.husky/hooks/               Local commit checks
-Dockerfile                  Application image build
-CONTRIBUTING.md             Setup, configuration, checks, and contribution guidance
+```sh
+git clone https://github.com/xdaybreakerx/SmallChop
+cd SmallChop
+cp deploy/env/local.env.example .env.local
+scripts/local.sh up
+scripts/local.sh smoke
 ```
 
-## Contributing
+Open http://127.0.0.1:8080. If that port is taken, change `LOCAL_HTTP_PORT` in `.env.local` and run `scripts/local.sh up` again.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, configuration, troubleshooting, and pull request guidance.
+`scripts/local.sh down` removes the containers and keeps your links. See [CONTRIBUTING.md](CONTRIBUTING.md#running-locally) for the other commands, configuration and troubleshooting.
 
-## References and further reading
+The page loads HTMX and Tailwind from jsDelivr, so your browser needs access to that CDN for styling and inline results.
 
-- The [tutorial by Annis Souames](https://getstream.io/blog/url-shortener/) informed the original HTMX, Go, and Redis implementation.
-- This [discussion of bijective functions](https://stackoverflow.com/questions/742013/how-do-i-create-a-url-shortener) informed the short-code algorithm.
-- This [Caddy and Nginx comparison by Tyler Langlois](https://blog.tjll.net/reverse-proxy-hot-dog-eating-contest-caddy-vs-nginx/) provides further reading on reverse proxy tradeoffs.
+## How it works
+
+1. `POST /shorten` validates an HTTP(S) URL, reuses an existing mapping or saves a new one in MongoDB, then returns a short link. The app encodes the numeric ID in base 52.
+2. `GET /r/{code}` checks Redis first. A hit returns a 308 redirect without touching MongoDB.
+3. On a miss, the Go app reads MongoDB, tries to cache the destination for one hour and redirects.
+
+| Failure | Result |
+| --- | --- |
+| Redis is down | Redirects fall back to MongoDB |
+| MongoDB is down | Cached redirects still work. New links and uncached redirects return 503 |
+| MongoDB is unreachable at startup | The app exits |
+| The code has no link | 404 |
+| A client exceeds its rate limit | 429 |
+
+[Request behavior and configuration](CONTRIBUTING.md#request-behavior-and-configuration) lists the exact limits, timeouts and status codes.
+
+## Metrics
+
+Prometheus metrics have their own listener on port 9090. Compose keeps it on the internal network, and `scripts/local.sh metrics` prints the current values.
+
+If you run the Go binary outside Compose, it listens on `:9090` on every interface with no authentication. Restrict that port with a firewall; [#45](https://github.com/xdaybreakerx/SmallChop/issues/45) tracks a configurable address. The [operations guide](OPERATIONS.md) covers health checks, metrics and logs.
+
+## Benchmarks
+
+The [Dione study](benchmarks/dione/README.md) compared the app with and without request logging and metrics. The first version logged every request and raised median p95 latency at 11,000 requests/s from 0.84 ms to 9.14 ms. The revised version logs a 1% sample of routine requests, plus every server error and dependency failure.
+
+In the [final comparison](benchmarks/dione/final/REPORT.md), all 24 runs completed without HTTP errors or dropped iterations. Tail latency still exceeded the regression thresholds at 5,000 and 11,000 requests/s.
+
+| Requests/s | p95 before → after | p99 before → after | Over the limit |
+| ---: | ---: | ---: | --- |
+| 1,000 | 0.304 → 0.306 ms | 0.360 → 0.374 ms | None |
+| 5,000 | 0.310 → 0.317 ms | 0.804 → 1.153 ms | p99 |
+| 8,000 | 0.367 → 0.420 ms | 3.97 → 4.19 ms | None |
+| 11,000 | 1.08 → 3.91 ms | 5.99 → 11.57 ms | p95 and p99 |
+
+"Before" is the version without this instrumentation. Each figure is the median of three 30-second runs with a warm Redis cache. The load generator shared one VM with the services and called the Go app directly, bypassing Caddy. The results describe this setup only.
+
+Docker buffers log output to limit how long requests wait on a slow receiver. When the buffer fills, Docker drops messages, including warnings. In two tests with Redis down and a simulated stalled log receiver, all 60,002 redirects succeeded and about 48% of warnings were lost.
+
+The [benchmark guide](benchmarks/README.md) explains how to run the load tests yourself.
+
+## Tests
+
+```sh
+go test -race ./...
+python3 -m unittest discover -s scripts -p 'test_*.py'
+```
+
+[CI](.github/workflows/go-ci.yml) runs these with linting and short fuzz tests. `python3 scripts/check-dependencies.py` stops and restarts Redis and MongoDB in a disposable stack to test recovery. It needs Compose v2.24.4 or later. The [development checks](CONTRIBUTING.md#development-checks-and-dependency-baseline) list the tool versions.
+
+## Deployment
+
+Local Compose is the supported way to run SmallChop. Before running the manual [deployment workflow](.github/workflows/go-cd.yml), fix these issues:
+
+- [#25](https://github.com/xdaybreakerx/SmallChop/issues/25): each deploy appends to the server's `.env`, leaving old settings behind.
+- [#26](https://github.com/xdaybreakerx/SmallChop/issues/26): the app, Redis and MongoDB have no restart policy, and the app can exit if MongoDB starts slowly.
+- [#31](https://github.com/xdaybreakerx/SmallChop/issues/31): a deploy can run an old image, and the production settings may lack the required `PUBLIC_BASE_URL`.
+
+[Deployment configuration](CONTRIBUTING.md#deployment-configuration) lists the remaining prerequisites.
+
+## Credits
+
+- [Annis Souames's tutorial](https://getstream.io/blog/url-shortener/) informed the original Go, HTMX and Redis implementation.
+- [This Stack Overflow discussion](https://stackoverflow.com/questions/742013/how-do-i-create-a-url-shortener) informed the short-code algorithm.
+
+Contributions are welcome through [pull requests](CONTRIBUTING.md#submit-a-pull-request). SmallChop is available under the [MIT License](LICENSE).

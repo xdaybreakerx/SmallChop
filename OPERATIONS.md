@@ -1,6 +1,8 @@
 # Operating SmallChop
 
-The Compose application has two HTTP listeners. Caddy forwards application traffic to port 8080. Metrics use port 9090, with no published Compose port or Caddy route. A collector on the backend network can scrape `http://app:9090/metrics`; an ordinary public `/metrics` request returns 404.
+The app has two HTTP listeners. Caddy forwards application traffic to port 8080. Metrics use port 9090, which Compose does not publish and Caddy does not route. A collector on the backend network can scrape `http://app:9090/metrics`. A public `/metrics` request returns 404.
+
+Outside Compose, the metrics listener binds `:9090` on every interface with no authentication. Restrict it with a firewall. [#45](https://github.com/xdaybreakerx/SmallChop/issues/45) tracks a configurable address.
 
 ## Health and dependency contract
 
@@ -10,11 +12,15 @@ The Compose application has two HTTP listeners. Caddy forwards application traff
 | `GET /readyz` | 200 when required MongoDB is reachable; otherwise 503 | One Mongo ping bounded by the smaller of `MONGO_TIMEOUT`/`REQUEST_TIMEOUT` and the caller's context |
 | `GET :9090/metrics` | Prometheus text exposition | None |
 
-Health endpoints also accept HEAD and return `Cache-Control: no-store`. Other methods return 405. Redis is optional: its failure does not make readiness false. MongoDB is required for creation and cold redirects. A previously cached redirect can succeed even when aggregate readiness is 503. Local Compose checks liveness; Docker's health status does not claim database readiness. MongoDB is still required at app startup. Avoid restarting a healthy app solely because a dependency is unavailable.
+Health endpoints also accept HEAD and return `Cache-Control: no-store`. Other methods return 405.
+
+MongoDB is required at startup, for creating links and for uncached redirects. Redis is optional, so its failure does not affect readiness. Cached redirects can still succeed while `/readyz` returns 503.
+
+Local Compose checks the app's liveness only, so a healthy app container does not mean MongoDB is reachable. Don't restart a live app just because a dependency is down.
 
 The production Caddyfile returns 404 for `/readyz` because each request pings MongoDB and is not rate limited. Probe `http://app:8080/readyz` from the backend network instead. `/livez` stays public, and local Caddy forwards both.
 
-If required MongoDB startup fails, the app logs a fixed `reason` and exits: `authentication`, `dns`, `connection`, `timeout`, `invalid_configuration` or `unknown`. Raw driver errors are omitted because they can contain the connection string.
+If the app cannot reach MongoDB at startup, it logs a `reason` and exits. The reason is `authentication`, `dns`, `connection`, `timeout`, `invalid_configuration` or `unknown`. Raw driver errors are left out because they can contain the connection string.
 
 With the local stack running:
 
@@ -25,7 +31,7 @@ scripts/local.sh metrics
 scripts/local.sh logs
 ```
 
-Use your configured `LOCAL_HTTP_PORT` if it differs from 8080. The metrics command scrapes from inside the app container in the selected local project.
+Replace 8080 if you changed `LOCAL_HTTP_PORT`. The metrics command reads the endpoint from inside the app container.
 
 ## Metric semantics
 
@@ -38,11 +44,18 @@ Use your configured `LOCAL_HTTP_PORT` if it differs from 8080. The metrics comma
 | `smallchop_cache_fills_total` | `outcome`: success/error | Fill attempts after successful authoritative reads |
 | `smallchop_dependency_failures_total` | `dependency`, `operation` | Failed app operations: Redis get/set, Mongo find/save/ping; absent mappings are excluded |
 
-Cache-disabled mode performs no cache lookups or fills. Mongo save represents the handler's save operation, which may involve several driver commands. These are application counters, not driver retries, server command counts, or per-link access counts. A failed cache get followed by a failed fill produces two distinct failed operations. Caller cancellation can also fail a dependency operation; a counter alone does not prove a server outage.
+When reading these counters:
 
-All metrics reset when the application process restarts. Use counter rates/increases rather than comparing values across restarts. Route labels use `/r/{code}`, `/shorten`, `/`, `/livez`, `/readyz` or `unmatched`. Unknown methods collapse to `other`; status labels are classes such as `3xx`. No URL, short code, IP, request ID or error text is a metric label. Scrapes are not counted as application requests.
+- They count app operations, not driver retries, database commands or visits to a link. One Mongo save may involve several driver commands.
+- A failed cache get followed by a failed fill counts as two failures.
+- A cancelled request can also fail a dependency operation, so a failure count alone does not prove an outage.
+- With the cache disabled, there are no cache reads or fills.
+- All metrics reset when the app restarts. Use rates or increases instead of comparing raw values across restarts.
+- Scrapes are not counted as application requests.
 
-Example queries for a Prometheus collector scraping the metrics listener:
+Route labels are `/r/{code}`, `/shorten`, `/`, `/livez`, `/readyz` or `unmatched`. Unknown methods become `other`, and statuses are grouped into classes such as `3xx`. Labels never contain URLs, short codes, IPs, request IDs or error text.
+
+Example Prometheus queries:
 
 ```promql
 # Redirect cache hit fraction; undefined when no cache reads occur.
@@ -72,7 +85,7 @@ The fraction of application-route requests answered with 5xx:
 / sum(rate(smallchop_http_requests_total{route=~"/|/shorten|/r/\\{code\\}"}[5m]))
 ```
 
-A counter series exists only after its first request, so healthy traffic has no 5xx series. `or vector(0)` fills that empty numerator. It is deliberately absent from the denominator, so missing telemetry does not read as a zero error rate.
+A counter series exists only after its first request, so an app with no errors has no 5xx series. `or vector(0)` fills that gap in the numerator. The denominator has no such fallback, so missing data does not look like a zero error rate.
 
 | Situation | Result |
 | --- | --- |
@@ -83,7 +96,7 @@ A counter series exists only after its first request, so healthy traffic has no 
 | Scrape unavailable | Older samples still answer until they leave the 5-minute window; then empty |
 | Target never scraped or not configured | Empty |
 
-Because a failed scrape can leave a healthy-looking ratio for several minutes, check scrape health separately. Substitute your collector's job name:
+After scrapes start failing, the ratio can look healthy for several minutes. Check scrape health separately, using your collector's job name:
 
 ```promql
 # The configured target cannot be scraped.
@@ -93,14 +106,14 @@ up{job="smallchop"} == 0
 absent(up{job="smallchop"})
 ```
 
-Limits of these class-based counters as an availability measure:
+These counters have limits as a measure of availability:
 
-- `rate` cannot see increments that happened before a series was first scraped. Each `route`/`method`/`status_class` series is created by its first request, so a whole burst of 5xx on a previously error-free route and method can land before the next scrape and read as `0`.
-- After a restart, the window can still hold samples from the previous process. A lower new value is then treated as a counter reset and counted from zero, but an equal or higher one is indistinguishable from the old series, so only the difference is counted.
-- Only requests the app completes are counted. Caddy 502s while the app is down, TLS or network failures, and requests lost when the process exits are invisible.
-- `5xx` does not separate 500 from 503, and a caller that gave up can still be recorded as 503.
-- `4xx`, including 429 rate limiting, stays in the denominator and is not counted as an error. Watch `smallchop_rate_limited_requests_total` for limiting.
-- A successful Mongo fallback after a Redis failure is a success here; see the dependency counters.
+- `rate` cannot see increments that happened before a series was first scraped. If a route and method had no earlier errors, a whole burst of 5xx can land before the next scrape and read as `0`.
+- After a restart, the window can still hold samples from the old process. If the new value is lower, Prometheus sees a reset and counts from zero. If it is equal or higher, Prometheus counts only the difference.
+- Only requests the app completes are counted. Caddy 502s while the app is down, TLS or network failures, and requests lost when the process exits do not appear.
+- `5xx` does not separate 500 from 503. A request whose caller gave up can still be recorded as 503.
+- `4xx`, including 429 rate limiting, counts as traffic but not as an error. Use `smallchop_rate_limited_requests_total` to watch rate limiting.
+- A redirect that falls back to MongoDB after a Redis failure counts as a success. The dependency counters show the failure.
 
 The [promtool cases](scripts/testdata/error-ratio.test.yml) cover each row above:
 
@@ -108,23 +121,28 @@ The [promtool cases](scripts/testdata/error-ratio.test.yml) cover each row above
 promtool test rules scripts/testdata/error-ratio.test.yml
 ```
 
-They evaluate synthetic series; they are not evidence from a running collector.
+These tests use synthetic series, not data from a running collector.
 
 ### Histogram estimates
 
 Finite bucket bounds, in seconds: `0.00025`, `0.0005`, `0.001`, `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5`, `1`, `2`, `5`, `15`, `60`, plus `+Inf`.
 
-`histogram_quantile` interpolates inside the bucket that holds the quantile, so the error can be as large as that bucket's width: 0.25 ms below 0.5 ms, 0.5 ms from 0.5 to 1 ms and 1.5 ms from 1 to 2.5 ms. With the previous first bound of 5 ms, a route whose requests all finished faster than that reported a p95 of 4.75 ms however fast it was.
+`histogram_quantile` estimates a position inside the bucket that holds the quantile. The error can be as large as that bucket's width: 0.25 ms below 0.5 ms, 0.5 ms from 0.5 to 1 ms and 1.5 ms from 1 to 2.5 ms.
 
-The four sub-5 ms bounds follow the range already seen by clients: [redirect qualification](benchmarks/qualification.md) recorded median p95 values of 0.31 ms (direct, 5,000 requests/s) to 1.78 ms (one-CPU Caddy) with warm Redis. Those runs predate this instrumentation, so they guide bucket placement and say nothing about this version's latency. The slower bounds, including those near the dependency budgets, are unchanged.
+The four bounds below 5 ms cover the range clients saw in the [redirect qualification](benchmarks/qualification.md). With warm Redis at 5,000 requests/s, median p95 ran from 0.31 ms (direct) to 1.78 ms (one-CPU Caddy). Those runs predate the metrics, so they explain the bucket choice, not the current latency. An earlier version started at 5 ms and reported a p95 of 4.75 ms for any route that was always faster than that.
 
-**Series cost:** each observed `route`/`method`/`status_class` combination exports 19 histogram series (16 finite buckets, `+Inf`, `_sum`, `_count`), up from 15. A process that has served 11 combinations goes from 165 to 209. The labels allow at most 6 routes × 10 methods × 5 status classes, so the extra cost cannot exceed 1,200 series per process. Buckets are shared by every route.
+**Series cost:** each observed `route`/`method`/`status_class` combination exports 19 histogram series: 16 finite buckets, `+Inf`, `_sum` and `_count`. A process that has served 11 combinations exports 209. The four added bounds account for 4 series per combination, or at most 1,200 per process across 6 routes, 10 methods and 5 status classes. Every route uses the same buckets.
 
-**Comparing with k6:** the two measure different things. The histogram times the app's handler, from routing through rate limiting, dependency calls and response writing. It also includes writing the request's completion event when there is one. It excludes network transit, Caddy, TLS, the server's reading of request headers and the final flush to the client. k6 `http_req_duration` covers sending, waiting and receiving as seen by the client, so expect it to be higher, and do not subtract one p95 from the other. To compare one run, scrape the bucket counters immediately before and after the measured phase, apply `histogram_quantile` to the increase, and report it beside k6's p95 with these boundaries stated.
+**Comparing with k6:** the two measure different things, so don't subtract one p95 from the other.
+
+- The histogram covers routing, rate limiting, dependency calls, writing the response and writing any completion log. It excludes the network, Caddy, TLS, reading request headers and the final flush to the client.
+- k6 `http_req_duration` covers sending, waiting and receiving as the client sees them. Expect it to be higher.
+
+To compare one run, scrape the bucket counters immediately before and after the measured phase and apply `histogram_quantile` to the increase. Report it beside k6's p95 and state what each one covers.
 
 ## Request logs
 
-The app emits JSON logs to stdout. Every application request receives a server-generated `X-Request-ID` and is counted in the metrics; caller-provided IDs are replaced. **Not every request is logged.** A logged request produces one `http request completed` event. The first matching row decides:
+The app writes JSON logs to stdout. Every application request gets a server-generated `X-Request-ID`, which replaces any ID sent by the caller. Every completed request is counted in the metrics, but **not every request is logged**. A logged request produces one `http request completed` event. The first matching row decides:
 
 | Request | Level | Logged |
 | --- | --- | --- |
@@ -134,21 +152,37 @@ The app emits JSON logs to stdout. Every application request receives a server-g
 | 429 | `WARN` | 1% sample |
 | Any other 2xx, 3xx or 4xx, including 404 | `INFO` | 1% sample |
 
-The 1% rate is fixed. A request is sampled when the first 16 hex digits of its ID, read as an unsigned integer, are divisible by 100. Most clean requests therefore have an ID with no log line, and nothing is buffered to recover it later. Use the HTTP counters for traffic by status class and the dedicated counter for 429s. The 4xx counter cannot isolate 404s.
+The 1% rate is fixed. A request is sampled when the first 16 hex digits of its ID, read as an unsigned integer, are divisible by 100. Most successful requests therefore have an ID but no log line, and the missing line cannot be recovered. Use the HTTP counters for traffic by status class and the rate-limit counter for 429s. No counter isolates 404s.
 
-The event contains the ID, fixed route, bounded method, final status and `handler_duration_seconds`. `dependency_failures` lists each failed operation once, such as `["redis get","redis set"]`; `warnings` lists up to eight fixed messages. Both are omitted when empty. Destinations, raw paths/queries, request bodies, client addresses and raw driver errors are omitted. Startup, shutdown and other lifecycle messages are separate lines and are not sampled. Request IDs support local correlation; this is not distributed tracing.
+The event contains `request_id`, `route`, `method`, `status` and `handler_duration_seconds`. Route and method use the same fixed values as the metric labels. Two more fields appear only when they have content:
 
-A request can return 308 with Redis failures because Mongo fallback succeeded. Check both HTTP outcomes and dependency counters. A 404 is an absent mapping, while unavailable required storage returns a bounded 503. For a returned request ID, filter the app JSON logs for its event.
+- `dependency_failures` lists each failed operation once, such as `["redis get","redis set"]`.
+- `warnings` lists up to eight fixed messages.
+
+The event never includes destinations, raw paths or queries, request bodies, client addresses or raw driver errors. Startup, shutdown and other lifecycle messages are separate lines and are not sampled.
+
+To investigate one request, search the app logs for its ID. IDs are local to this app and do not provide distributed tracing. Check the dependency counters as well as the HTTP status: a request can return 308 after a Redis failure because the MongoDB fallback worked. A 404 means the link does not exist; a 503 means MongoDB was unavailable.
 
 ### Duration and unfinished requests
 
 `handler_duration_seconds` is taken before the event is written. `smallchop_http_request_duration_seconds` is observed after it, so the histogram also includes the time that request spent writing its log.
 
-Neither sees a request that has not finished. A hung or panicking handler produces no request-counter increment, histogram sample or completion event (dependency and cache counters it already reached do count), and any warnings it had collected are lost; `net/http` logs a recovered panic separately. With the current standard logger bridge, look at INFO as well as ERROR. Panic diagnostics may include a peer address, panic value and stack trace, so treat them as sensitive. A request blocked on log output has been counted but is missing from the histogram until the write returns, and stays missing if the process exits first. Monitor latency and timeouts from outside the app as well.
+Neither includes unfinished requests:
+
+- **Hung or panicking handler:** there is no request count, histogram sample or completion event, and any collected warnings are lost. Cache and dependency counters it already reached still count.
+- **Blocked log write:** the request has been counted, but it is missing from the histogram until the write returns. It stays missing if the process exits first.
+
+Go's `net/http` logs a recovered panic separately. These lines arrive at `INFO`, so don't search only for `ERROR`. They may include a client address, the panic value and a stack trace, so treat them as sensitive.
+
+Monitor latency and timeouts from outside the app as well.
 
 ### Log rotation and overload
 
-Both Compose files give the app container `json-file` rotation (three files of 10 MB) with `non-blocking` delivery and a 4 MB buffer. Logging is **best effort**: if output falls behind and the buffer fills, Docker drops lines without reporting how many, including `ERROR`, `WARN` and lifecycle lines. Errors and degraded requests are never sampled, so a dependency outage under traffic can also rotate older lines out quickly. Treat the counters as the record of what failed. Containers must be recreated to pick up these settings; other services keep the Docker daemon's defaults.
+Both Compose files give the app container `json-file` rotation (three files of 10 MB) with `non-blocking` delivery and a 4 MB buffer. Logging is **best effort**. If output falls behind and the buffer fills, Docker drops lines of any level, including `ERROR` and `WARN`, without reporting how many.
+
+Errors and degraded requests are never sampled, so an outage under traffic can also rotate older lines out quickly. Use the counters as the record of what failed.
+
+Recreate the containers to apply a change to these settings. Other services use the Docker daemon's defaults.
 
 ## Reproducible failure and recovery check
 
@@ -158,9 +192,9 @@ From the repository root, with Docker Compose 2.24.4+:
 python3 scripts/check-dependencies.py > /tmp/smallchop-dependency-check.json
 ```
 
-The check uses example disposable credentials in temporary files, a free loopback port and fresh project-scoped storage. It refuses existing resources for `smallchop-local-dependency-check`, locks against overlapping local runs, and removes only the resources it creates. It uses subnet `172.30.82.0/29`; adjust the script's dedicated subnet if it conflicts with your environment. Real root `.env` files are not read.
+The check creates a fresh `smallchop-local-dependency-check` project with temporary example credentials, its own storage and a free loopback port. It never reads your root `.env` files. It refuses to reuse existing resources, prevents overlapping local runs and removes only what it creates. It uses subnet `172.30.82.0/29`; change it in the script if it conflicts with your network.
 
-One app process stays up through both outages and both recoveries. Its container ID, PID and start time are recorded once the Redis client is warmed, before anything is disrupted, and compared after each phase.
+One app process stays up through both outages and both recoveries. The check records its container ID, PID and start time before the first outage and compares them after each phase.
 
 | Phase | App process | What it establishes |
 | --- | --- | --- |
@@ -173,7 +207,17 @@ One app process stays up through both outages and both recoveries. Its container
 | `required_mongo_startup` | New, started without MongoDB | Exits non-zero within the startup bound and logs the startup failure |
 | `restored_startup` | New | Mappings are read from MongoDB and the legacy access count is unchanged |
 
-Every request must return a server-generated ID, and its logs must follow the [logging policy](#request-logs): 5xx and degraded requests have exactly one event with the matching status, level and failed operations; successful health checks have none; other clean requests have one only when their ID falls in the 1% sample. `correlated_logs` counts the events matched. The JSON result groups requests and counter deltas by phase. `app_lifetime` marks which process they belong to; counters and logs are not compared across lifetimes. Other requests have a 3.5s budget. A failed run keeps the completed phases and marks the failing one. Before cleanup it records the app process state, current counters and allowlisted app log fields under `diagnostics`, and a redacted, bounded tail of a failed Docker command's stderr under `stderr_tail`.
+Every request must return a server-generated ID, and its logs must follow the [logging policy](#request-logs):
+
+- 5xx and degraded requests have exactly one event with the right status, level and failed operations.
+- Successful health checks have none.
+- Other requests have one only when their ID falls in the 1% sample.
+
+Requests have a 3.5s budget unless the table gives a shorter one.
+
+The JSON result groups requests and counter changes by phase. `app_lifetime` shows which app process they belong to; counters and logs are never compared across processes. `correlated_logs` counts the matched events.
+
+A failed run keeps the completed phases and marks the one that failed. `diagnostics` holds the app's process state, counters and selected log fields from before cleanup. `stderr_tail` holds the redacted last lines of a failed Docker command.
 
 ## Production routing check
 
@@ -183,12 +227,26 @@ The local stack forwards `/readyz`, so it cannot show what the production Caddyf
 python3 scripts/check-production-routing.py > /tmp/smallchop-routing-check.json
 ```
 
-It runs `deploy/docker-compose.yml` with the unmodified `deploy/caddy/Caddyfile`, disposable example credentials and the test host `smallchop.test`. Setting `EMAIL=internal` turns `tls {$EMAIL}` into Caddy's internal CA, so no public certificate is requested; the check trusts only that generated root. Test-only overrides use the local stack’s MongoDB 9.0.9 for hosted Ubuntu kernel compatibility, bind Caddy's port 443 to a free loopback port and wait for MongoDB before starting the app. No DNS or hosts-file change is needed.
+It runs `deploy/docker-compose.yml` with the unmodified `deploy/caddy/Caddyfile`, temporary example credentials and the test host `smallchop.test`. No DNS or hosts-file change is needed. `EMAIL=internal` makes Caddy use its internal CA, so no public certificate is requested. The check trusts only that CA.
 
-It proves that `/livez`, the form, creation and redirects work through Caddy; `/readyz` returns 404 from Caddy without reaching the app; `/metrics` returns 404; readiness and metrics are served on the backend network; scrapes leave application request counters unchanged; and Compose publishes neither app port. It uses subnet `172.30.84.0/29`, refuses existing resources for `smallchop-local-routing-check` and removes only what it creates. It tests HTTPS only: port 80, including any HTTP-to-HTTPS redirect, is not exercised. It does not test DNS, public certificates, firewalls or a live host.
+The test overrides three things: it uses MongoDB 9.0.9, because 9.0.2 rejects the Ubuntu kernel on GitHub's runners; it binds Caddy's port 443 to a free loopback port; and it waits for MongoDB before starting the app.
 
-A failed run records the same `stderr_tail` as the recovery check and, under `diagnostics`, allowlisted app log fields and a redacted tail of the Caddy log.
+It checks that:
+
+- `/livez`, the form, link creation and redirects work through Caddy.
+- `/readyz` returns 404 from Caddy without reaching the app, and `/metrics` returns 404.
+- Readiness and metrics are available on the backend network.
+- Scrapes leave the application request counters unchanged.
+- Compose publishes neither app port.
+
+It does not test port 80 (including any redirect to HTTPS), DNS, public certificates, firewalls or a live host.
+
+The check uses subnet `172.30.84.0/29`, refuses to reuse existing `smallchop-local-routing-check` resources and removes only what it creates. A failed run records `stderr_tail` as above. Its `diagnostics` hold selected app log fields and the redacted end of the Caddy log.
 
 ## Continuous integration
 
-[Go CI](.github/workflows/go-ci.yml) owns formatting, lint, vet, race tests and the script unit tests on every pull request and push to `main`. [Operational CI](.github/workflows/operations.yml) runs the recovery and production routing checks when application, deployment or script files change. Benchmark CI validates both cache modes separately. Performance comparisons should use the final reviewed revision: instrumentation changes per-request work, so earlier measurements are not directly attributable to this version.
+- [Go CI](.github/workflows/go-ci.yml) runs on every pull request to `main` and push to `main`. It checks formatting, the local Compose configuration, lint and vet, then runs race tests, script unit tests, short fuzz tests and the promtool cases.
+- [Operational CI](.github/workflows/operations.yml) runs the recovery and routing checks when application, dependency, deployment or script files change.
+- [Benchmark CI](.github/workflows/benchmarks.yml) checks the load-test harness and both cache modes. It does not enforce performance thresholds.
+
+Logging and metrics add work to every request, so benchmarks from before they were added do not describe this version. Measure the final reviewed revision when comparing performance. The [Dione study](benchmarks/dione/README.md) shows the measured cost.
