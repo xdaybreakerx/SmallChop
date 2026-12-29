@@ -1,0 +1,66 @@
+# EditorConfig: https://editorconfig.org
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# Go and Caddyfile conventions (tabs)
+[*.go]
+indent_style = tab
+indent_size = 4
+
+[go.mod]
+indent_style = tab
+indent_size = 4
+
+[{Caddyfile,Caddyfile.*}]
+indent_style = tab
+indent_size = 4
+
+[Makefile]
+indent_style = tab
+
+# Shell scripts and Git hooks
+[{*.sh,.husky/hooks/*}]
+indent_style = space
+indent_size = 4
+
+# Python and HTML templates
+[*.{py,html}]
+indent_style = space
+indent_size = 4
+
+# Container and ignore/config files
+[{Dockerfile,Dockerfile.*,.dockerignore,.gitignore,.gitattributes,.editorconfig,*.env.example}]
+indent_style = space
+indent_size = 2
+
+# YAML, JSON, and Bruno collections
+[*.{yml,yaml,json,bru}]
+indent_style = space
+indent_size = 2
+
+# GitHub Actions workflows use 4-space indentation
+[.github/workflows/*.{yml,yaml}]
+indent_style = space
+indent_size = 4
+
+# JavaScript files
+[*.js]
+indent_style = space
+
+# Preserve Markdown trailing spaces (hard line breaks)
+[*.md]
+trim_trailing_whitespace = false
+
+# Protect unified patches and archived Dione benchmark evidence from reformatting
+[*.patch]
+trim_trailing_whitespace = false
+insert_final_newline = unset
+
+[benchmarks/dione/**]
+trim_trailing_whitespace = false
+insert_final_newline = unset

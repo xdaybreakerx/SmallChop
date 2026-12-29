@@ -1,0 +1,53 @@
+# Normalize text files to LF across platforms while preserving binary assets
+# and Go diff conventions. Subdirectory rules (such as benchmarks/dione/.gitattributes)
+# retain precedence for archived evidence.
+* text=auto eol=lf
+
+# Explicit LF enforcement for build, container, shell, and config files
+Dockerfile text eol=lf
+Dockerfile.* text eol=lf
+.dockerignore text eol=lf
+.editorconfig text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+Caddyfile text eol=lf
+Caddyfile.* text eol=lf
+*.sh text eol=lf
+.husky/hooks/* text eol=lf
+*.env.example text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.bru text eol=lf
+*.md text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.html text eol=lf
+*.csv text eol=lf
+
+# Go conventions
+*.go text eol=lf diff=golang
+go.mod text eol=lf
+go.sum text eol=lf
+
+# Binary assets and artifacts (never apply text/EOL conversion or text diffs)
+*.png binary -eol
+*.jpg binary -eol
+*.jpeg binary -eol
+*.gif binary -eol
+*.webp binary -eol
+*.ico binary -eol
+*.pdf binary -eol
+*.zip binary -eol
+*.gz binary -eol
+*.tar binary -eol
+*.tgz binary -eol
+*.woff binary -eol
+*.woff2 binary -eol
+*.ttf binary -eol
+*.otf binary -eol
+*.exe binary -eol
+*.dll binary -eol
+*.so binary -eol
+*.dylib binary -eol
+*.out binary -eol
