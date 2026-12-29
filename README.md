@@ -40,9 +40,9 @@ The page loads HTMX and Tailwind from jsDelivr, so your browser needs access to 
 
 ## Metrics
 
-Prometheus metrics have their own listener on port 9090. Compose keeps it on the internal network, and `scripts/local.sh metrics` prints the current values.
+Prometheus metrics have their own listener with no application authentication. Outside Compose, `METRICS_LISTEN_ADDR` defaults to `127.0.0.1:9090` (loopback only). Compose sets it to `:9090` on the unpublished internal network so collectors can scrape `http://app:9090/metrics`, and `scripts/local.sh metrics` prints the current values.
 
-If you run the Go binary outside Compose, it listens on `:9090` on every interface with no authentication. Restrict that port with a firewall; [#45](https://github.com/xdaybreakerx/SmallChop/issues/45) tracks a configurable address. The [operations guide](OPERATIONS.md) covers health checks, metrics and logs.
+For non-Compose deployments, keep the loopback default or bind a specific private interface (for example `10.0.0.5:9090` or `[::1]:9090`) and do not publish the port publicly. The [operations guide](OPERATIONS.md) covers `METRICS_LISTEN_ADDR`, health checks, metrics and logs.
 
 ## Benchmarks
 

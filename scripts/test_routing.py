@@ -94,9 +94,17 @@ class RoutingCheckTests(unittest.TestCase):
         values = check.settings()
         self.assertTrue(values["DOMAIN_NAME"].endswith(".test"))
         self.assertEqual(values["EMAIL"], "internal")
+        self.assertEqual(values["METRICS_LISTEN_ADDR"], "")
         caddyfile = (check.ROOT / "deploy/caddy/Caddyfile").read_text()
         self.assertIn("{$DOMAIN_NAME}", caddyfile)
         self.assertIn("tls {$EMAIL}", caddyfile)
+
+    def test_compose_binds_unpublished_internal_metrics_listener(self):
+        for rel in ("deploy/docker-compose.yml", "deploy/compose.local.yml"):
+            with self.subTest(file=rel):
+                content = (check.ROOT / rel).read_text()
+                self.assertIn("METRICS_LISTEN_ADDR: ${METRICS_LISTEN_ADDR:-:9090}", content)
+                self.assertNotIn("9090:9090", content)
 
     def test_traffic_counts_only_application_request_counters(self):
         metrics = ('# TYPE smallchop_http_requests_total counter\n'

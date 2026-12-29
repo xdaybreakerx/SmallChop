@@ -41,7 +41,8 @@ def settings():
     lines = (ROOT / "deploy/env/local.env.example").read_text().splitlines()
     values = dict(line.split("=", 1) for line in lines if line and not line.startswith(("#", "LOCAL_")))
     values.update(DOMAIN_NAME=HOST, EMAIL="internal", PUBLIC_BASE_URL=f"https://{HOST}",
-                  PROXY_SUBNET="172.30.84.0/29", PROXY_IP="172.30.84.2", APP_PROXY_IP="172.30.84.3")
+                  PROXY_SUBNET="172.30.84.0/29", PROXY_IP="172.30.84.2", APP_PROXY_IP="172.30.84.3",
+                  METRICS_LISTEN_ADDR="")
     return values
 
 

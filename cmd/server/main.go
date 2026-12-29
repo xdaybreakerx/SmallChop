@@ -81,29 +81,37 @@ func run() error {
 	mux := routes.NewMux(handlers, cfg)
 
 	// Server Setup
+	srv, metricsServer := newServers(":8080", mux, cfg, observer)
+	logger.Info("HTTP listeners starting", "application_address", srv.Addr, "metrics_address", metricsServer.Addr)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if err := serve(ctx, srv, metricsServer); err != nil {
+		logger.Error("HTTP listener failed", "error", err.Error())
+		return err
+	}
+	logger.Info("server exited")
+	return nil
+}
+
+func newServers(appAddr string, mux http.Handler, cfg config.Config, observer *observability.Observer) (*http.Server, *http.Server) {
 	srv := &http.Server{
-		Addr:              ":8080",
+		Addr:              appAddr,
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15*time.Second + cfg.Timeouts.Request,
 		IdleTimeout:       60 * time.Second,
 	}
-
+	metricsAddr := cfg.MetricsListenAddr
+	if metricsAddr == "" {
+		metricsAddr = config.DefaultMetricsListenAddr
+	}
 	metricsServer := &http.Server{
-		Addr: ":9090", Handler: observer.MetricsHandler(),
+		Addr: metricsAddr, Handler: observer.MetricsHandler(),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
 	}
-	logger.Info("HTTP listeners starting", "application_address", srv.Addr, "metrics_address", metricsServer.Addr)
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	if err := serve(ctx, srv, metricsServer); err != nil {
-		logger.Error("HTTP listener failed")
-		return err
-	}
-	logger.Info("server exited")
-	return nil
+	return srv, metricsServer
 }
 
 // A listener failure stops both servers; shutdown shares a bounded budget.
