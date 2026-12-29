@@ -1,10 +1,10 @@
 # Contributing to SmallChop
 
-See the [README](README.md) for the project overview, architecture, and workflows.
+Start with the [README](README.md) for an overview of the app. This guide covers local setup, request rules, tests and deployment configuration.
 
 ## Running Locally
 
-Use Docker with Compose v2.20+ (including `up --wait`), Git, and Python 3 for the optional smoke check. Local startup uses a standalone Compose file, its own `.env.local`, and project-scoped MongoDB storage. Caddy serves HTTP on loopback; the application, Redis, and MongoDB have no published ports.
+You need Git and Docker with Compose v2.20 or later. The smoke check also needs Python 3.
 
 ```sh
 git clone https://github.com/xdaybreakerx/SmallChop
@@ -14,77 +14,141 @@ scripts/local.sh up
 scripts/local.sh smoke
 ```
 
-Open http://127.0.0.1:8080. Change `LOCAL_HTTP_PORT` in `.env.local` if that port is occupied. The example contains disposable development credentials; leave production credentials in `.env`. MongoDB initialization uses `MONGO_DB_NAME` consistently with the application. Changing database names or credentials requires fresh local storage; it does not update an initialized database.
+Open http://127.0.0.1:8080. If that port is taken, change `LOCAL_HTTP_PORT` in `.env.local`.
 
-`scripts/local.sh up` builds the application and waits for authenticated dependency checks, application liveness, and Caddy liveness. The application requires MongoDB at startup and uses Redis as an optional cache. Compose starts the app without waiting for Redis to be healthy; the helper's all-services `--wait` still reports an unhealthy Redis service. The smoke command checks form delivery, URL creation, and exact cold/warm redirect destinations through Caddy. It does not establish browser JavaScript behavior, cache usage, or performance.
+Caddy serves HTTP on loopback. The app, Redis and MongoDB publish no ports. The credentials in the example file are for local development only; production credentials belong in `.env`.
 
-```sh
-scripts/local.sh status
-scripts/local.sh logs
-scripts/local.sh stop  # Stop containers; keep containers and MongoDB data.
-scripts/local.sh up
-scripts/local.sh down  # Remove containers/network; keep MongoDB data.
-scripts/local.sh up
-scripts/local.sh reset --delete-local-data  # Remove this local project's containers and data.
-```
+| Command | What it does |
+| --- | --- |
+| `scripts/local.sh up` | Builds the app, starts the stack and waits for every service to be healthy |
+| `scripts/local.sh smoke` | Checks the form, link creation, and exact cold and warm redirects through Caddy |
+| `scripts/local.sh status` | Lists the containers |
+| `scripts/local.sh logs` | Prints the last 100 log lines from each service |
+| `scripts/local.sh metrics` | Prints the current Prometheus metrics |
+| `scripts/local.sh stop` | Stops the containers and keeps them and the MongoDB data |
+| `scripts/local.sh down` | Removes the containers and network; keeps the MongoDB data |
+| `scripts/local.sh reset --delete-local-data` | Removes the containers, network and MongoDB data |
 
-The helper always selects `deploy/compose.local.yml`, `.env.local`, and the `smallchop-local` project, ignoring any automatic production override. To run an independent experiment, prefix every command with `LOCAL_PROJECT=smallchop-local-my-test` and choose a free `LOCAL_HTTP_PORT` in `.env.local`. If running projects simultaneously, also choose distinct `LOCAL_PROXY_SUBNET` ranges and matching `LOCAL_PROXY_IP`/`LOCAL_APP_PROXY_IP` addresses. Reset is restricted to project names starting with `smallchop-local`; it does not delete production volumes. Project separation follows [Docker's Compose project-name behavior](https://docs.docker.com/compose/how-tos/project-name/).
+The app needs MongoDB at startup but can start without Redis. `up` waits for all services, so it still reports an unhealthy Redis.
 
-The production setup is in `deploy/docker-compose.yml`, `deploy/caddy/Caddyfile`, and `deploy/env/production.env.example`. CD is manual; image selection, test gating, rollback, and the existing MongoDB upgrade path still need to be verified before enabling automatic releases. Do not use the local reset command to migrate production storage.
+The smoke check does not test browser JavaScript, cache use or performance.
+
+### Changing credentials or running several stacks
+
+MongoDB creates its users and database only when its storage is empty. If you change the credentials or database name later, reset the local data.
+
+The helper always uses `deploy/compose.local.yml`, `.env.local` and the `smallchop-local` project. It ignores any `docker-compose.override.yml`. To run a separate stack:
+
+1. Prefix every command with a project name, such as `LOCAL_PROJECT=smallchop-local-my-test`. The name must start with `smallchop-local-`.
+2. Set a free `LOCAL_HTTP_PORT` in `.env.local`.
+3. If both stacks run at once, also set an unused `LOCAL_PROXY_SUBNET`, with `LOCAL_PROXY_IP` and `LOCAL_APP_PROXY_IP` inside it.
+
+`reset` only accepts these local project names, so it cannot delete the production volumes. Don't use it to migrate production storage. See [Docker's project-name rules](https://docs.docker.com/compose/how-tos/project-name/) for how Compose separates projects.
 
 ### Request behavior and configuration
 
-- Creation accepts one `url` field in an `application/x-www-form-urlencoded` POST body. The destination must be an absolute HTTP(S) URL with a hostname and without embedded credentials. URLs are limited to 2,048 bytes; form bodies to 16 KiB. Invalid input returns 400; oversized form bodies return 413; unsupported methods return 405.
-- New destinations retain their path escaping, query encoding/order, and fragments. HTTP(S) localhost/private destinations are allowed; the application redirects browsers without fetching destinations. Validation does not assess destination reputation. Previously discarded fragments cannot be recovered from existing records.
-- Public codes represent positive signed 64-bit IDs using the existing alphabet. Empty, zero, noncanonical aliases (such as `bc` for `c`), invalid characters, and overflow return 400. Existing encoder-generated positive-ID codes retain their meaning; absent mappings return 404. A redirect uses at most one MongoDB lookup. Unavailable required storage returns 503; unexpected internal errors return 500. Cache read errors fall back to MongoDB and cache fill errors do not discard a retrieved destination. Warm-cache redirects make no MongoDB call.
-- `PUBLIC_BASE_URL` is a required HTTP(S) origin at startup, without credentials, query, fragment, or a path prefix. `deploy/env/production.env.example` uses the placeholder `https://short.example`; choose an actual origin when restoring public hosting. Local Compose sets it from `LOCAL_HTTP_PORT`. Request Host/forwarded-host values do not determine generated links.
-- Defaults are 2 requests/second with burst 4 for creation and 10 requests/second with burst 20 for redirects, independently per client IP. Override with `CREATE_RATE_PER_SECOND`, `CREATE_RATE_BURST`, `REDIRECT_RATE_PER_SECOND`, and `REDIRECT_RATE_BURST`. These limits are policy choices, not capacity measurements. Limits are per app instance; clients behind the same NAT share an IP bucket. Exceeding a policy returns 429.
-- Caddy is the public entry point; the Go app has no published host port. A dedicated Compose proxy network assigns Caddy and the app distinct IPs, keeping MongoDB/Redis on the backend network. Compose sets `TRUSTED_PROXY_IPS` to Caddy's exact IP. Caddy overwrites `X-Forwarded-For` with its immediate client's address; the app accepts that single address only from a trusted peer. Other callers are identified by their connection IP. Missing/malformed forwarding from a trusted peer returns 400. Outside Compose, leave `TRUSTED_PROXY_IPS` empty for direct access or provide exact trusted proxy IPs, never broad private ranges.
+**Creating links**
 
-Production defaults use `PROXY_SUBNET=172.30.81.0/29`, `PROXY_IP=172.30.81.2`, and `APP_PROXY_IP=172.30.81.3`; local defaults use the corresponding `LOCAL_*` values under `172.30.80.0/29`. Change the subnet and both addresses together if they overlap an existing Docker/VPN network. Trust applies to this single-ingress topology; a CDN or extra proxy requires an explicit policy change. The network/address configuration follows [Docker's static-IP requirements](https://docs.docker.com/reference/compose-file/services/#ipv4_address), and the header policy uses [Caddy's upstream header controls](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#headers).
+- `POST /shorten` accepts one `url` field in an `application/x-www-form-urlencoded` body.
+- The URL must be absolute, use HTTP or HTTPS, include a hostname and contain no username or password. The limit is 2,048 bytes for the URL and 16 KiB for the whole form body.
+- The app keeps path escaping, query encoding and order, and fragments as submitted. Fragments dropped by older versions cannot be recovered.
+- Localhost and private addresses are allowed because the app never fetches a destination. It does not check a destination's reputation.
+
+**Following links**
+
+- `GET /r/{code}` returns a 308 redirect. Codes encode positive signed 64-bit IDs, and each ID has one valid code. For example, `bc` is rejected as an alias of `c`.
+- A cache hit makes no MongoDB call. Any other redirect makes at most one MongoDB lookup.
+- If a cache read fails, the app falls back to MongoDB. If a cache fill fails, the redirect still succeeds.
+- Redirects do not count visits. Older records may keep an `accessCount` value, but the app no longer updates it or adds it to new records.
+
+**Error responses**
+
+| Status | Cause |
+| --- | --- |
+| 400 | Invalid form, URL or short code, or a missing or malformed client address from a trusted proxy |
+| 404 | The code has no link, or the path does not exist |
+| 405 | Unsupported method |
+| 413 | Form body over 16 KiB |
+| 429 | Rate limit exceeded |
+| 500 | Unexpected internal error |
+| 503 | MongoDB is needed but unavailable |
+
+**Public address**
+
+The app requires `PUBLIC_BASE_URL` at startup and uses it to build short links. It must be an HTTP(S) origin without credentials, a path, a query or a fragment. Request headers never affect generated links. Local Compose sets the value from `LOCAL_HTTP_PORT`. The production example uses the placeholder `https://short.example`, which you must replace.
+
+**Rate limits**
+
+Creation and redirects have separate limits for each client IP:
+
+| Route | Requests/s | Burst | Settings |
+| --- | ---: | ---: | --- |
+| `/shorten` | 2 | 4 | `CREATE_RATE_PER_SECOND`, `CREATE_RATE_BURST` |
+| `/r/{code}` | 10 | 20 | `REDIRECT_RATE_PER_SECOND`, `REDIRECT_RATE_BURST` |
+
+Each app instance keeps its own limits. Clients behind the same NAT share one. The defaults are a policy choice, not a measure of capacity.
+
+**Proxy trust**
+
+Caddy is the only public entry point. It replaces `X-Forwarded-For` with the address of its immediate client. The app accepts that header only from the exact IPs in `TRUSTED_PROXY_IPS`, and it must hold a single address. Everyone else is identified by their connection IP.
+
+Compose sets `TRUSTED_PROXY_IPS` to Caddy's fixed address. Outside Compose, leave it empty for direct access or list exact proxy IPs. Ranges are rejected. Adding a CDN or second proxy requires a change to this policy.
+
+Caddy and the app share a dedicated proxy network. Redis and MongoDB stay on the backend network. If a subnet overlaps another Docker or VPN network, change the subnet and both addresses together:
+
+| Setting | Production | Local (`LOCAL_` prefix) |
+| --- | --- | --- |
+| `PROXY_SUBNET` | `172.30.81.0/29` | `172.30.80.0/29` |
+| `PROXY_IP` (Caddy) | `172.30.81.2` | `172.30.80.2` |
+| `APP_PROXY_IP` | `172.30.81.3` | `172.30.80.3` |
+
+See the Docker docs on [static IPs](https://docs.docker.com/reference/compose-file/services/#ipv4_address) and the Caddy docs on [upstream headers](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#headers).
+
+**Cache**
+
+`CACHE_ENABLED` defaults to `true`. Set it to `false` to run without Redis: the app skips all cache connections, reads and fills and otherwise behaves the same. Only `true` and `false` are accepted. Stopping Redis is a different test because it exercises the failure fallback.
 
 ### Dependency budgets and failure checks
 
-`REQUEST_TIMEOUT` bounds the dependency work for a request (default `3s`). `MONGO_TIMEOUT` bounds a MongoDB operation or the complete creation sequence (`2s`), `CACHE_TIMEOUT` bounds each cache read/fill (`150ms`), and `STARTUP_TIMEOUT` bounds the required MongoDB startup probe (`10s`). Values must be positive Go durations of at most `1m`; earlier incoming deadlines take precedence. Cache startup probing uses the cache budget. Redis dial/socket/pool timeouts are bounded and command retries are disabled so an optional cache does not consume the database fallback budget.
+| Setting | Default | What it limits |
+| --- | --- | --- |
+| `REQUEST_TIMEOUT` | `3s` | All Redis and MongoDB work for one request |
+| `MONGO_TIMEOUT` | `2s` | One MongoDB lookup, or the whole creation sequence |
+| `CACHE_TIMEOUT` | `150ms` | Each cache read or fill, and the Redis check at startup |
+| `STARTUP_TIMEOUT` | `10s` | The required MongoDB check at startup |
 
-The HTTP server also limits header reads to 5s, request reads to 10s, response writes to 15s plus `REQUEST_TIMEOUT`, and idle connections to 60s. Dependency budgets begin after method/input validation. A timed-out/cancelled create may have reached the database before cancellation; a 503 does not prove no write occurred. Retrying the same destination uses the existing lookup behavior; concurrent-create uniqueness is a separate contract.
+Values are Go durations above zero and up to `1m`. If the incoming request has an earlier deadline, that deadline applies. These budgets start after the app validates the method and input. Redis commands are not retried, which leaves time for the MongoDB fallback.
 
-Per-link access-count updates are retired. Existing `accessCount` values are retained but no longer updated; new mappings omit the field. Redirects do not require a counter write, and no background analytics worker is used.
+The HTTP server has its own limits: 5s to read headers, 10s to read the request, 15s plus `REQUEST_TIMEOUT` to write the response, and 60s for idle connections.
 
-To exercise dependency failures with Docker Compose **2.24.4+** and Python 3:
+A 503 from `/shorten` does not prove that nothing was saved, because the write may have reached MongoDB before the timeout. Retrying looks for an existing link first. Concurrent requests for the same URL are not guaranteed to share one link.
+
+To test real Redis and MongoDB failures, use Docker Compose **v2.24.4 or later** and Python 3:
 
 ```sh
 python3 scripts/check-dependencies.py
+python3 scripts/check-production-routing.py
 ```
 
-The check uses [Compose attribute replacement](https://docs.docker.com/reference/compose-file/merge/#replace-value) to replace environment-file references with its temporary file. This creates a fresh `smallchop-local-dependency-check` project with disposable example credentials, temporary environment files, loopback ingress, and its own Mongo volume. It refuses existing containers/storage under that name and removes only the newly created test project's resources afterward. It uses `172.30.82.0/29`; choose a non-overlapping range in the script if that conflicts with another Docker/VPN network. It checks Redis and MongoDB failure and recovery on one unchanged app process, then separately checks Redis-offline startup and required-Mongo startup. It also verifies live/ready semantics, private metrics, exact cache/dependency counter changes, unchanged legacy counts and safe request logs that follow the [logging policy](OPERATIONS.md#request-logs), and reports evidence by phase. See the [phase table](OPERATIONS.md#reproducible-failure-and-recovery-check). `python3 scripts/check-production-routing.py` separately checks the [production Caddy exposure policy](OPERATIONS.md#production-routing-check) with a local test host. A local project lock prevents overlapping runs. It does not use your root environment files. See the [operations guide](OPERATIONS.md) for endpoint semantics, metrics and diagnostic commands.
+The first command stops and restarts Redis and MongoDB, then checks redirects, health endpoints, metrics and logs. The second checks which routes the production Caddyfile exposes.
+
+Both use temporary settings and a fresh project, and never read your root `.env` files. They refuse to reuse existing resources and remove only what they create. Their subnets are `172.30.82.0/29` and `172.30.84.0/29`. If one conflicts with your network, change it in the script. Both need Compose v2.24.4 for [attribute replacement](https://docs.docker.com/reference/compose-file/merge/#replace-value).
+
+The operations guide lists each [recovery phase](OPERATIONS.md#reproducible-failure-and-recovery-check), the [routing checks](OPERATIONS.md#production-routing-check) and the [logging policy](OPERATIONS.md#request-logs).
 
 ### Troubleshooting
 
--   Ports Already in Use:
-    -   Change `LOCAL_HTTP_PORT` in `.env.local` and run `scripts/local.sh up` again.
--   Docker Network Subnet Overlaps:
-    -   Choose an unused `LOCAL_PROXY_SUBNET` and matching distinct `LOCAL_PROXY_IP` and `LOCAL_APP_PROXY_IP` addresses in `.env.local`.
--   Environment Variables Not Loaded:
-    -   Copy `deploy/env/local.env.example` to `.env.local` and check the required credentials and database name. The helper does not use the production `.env`.
--   MongoDB Authentication Fails After Changing Credentials:
-    -   Existing storage keeps its original users. Restore the original local credentials, or explicitly delete disposable local data with `scripts/local.sh reset --delete-local-data` before starting again.
--   Permission Issues:
-    -   If you encounter permission issues with volumes, adjust the permissions or run Docker with appropriate privileges.
+| Problem | Fix |
+| --- | --- |
+| Port already in use | Change `LOCAL_HTTP_PORT` in `.env.local` and run `scripts/local.sh up` again |
+| Docker subnet overlap | Set an unused `LOCAL_PROXY_SUBNET`, with `LOCAL_PROXY_IP` and `LOCAL_APP_PROXY_IP` inside it |
+| Settings not loaded | Check that `.env.local` exists and contains the credentials and database name. The helper does not read `.env` |
+| MongoDB authentication fails after a credential change | Restore the old credentials, or delete the local data with `scripts/local.sh reset --delete-local-data` |
+| Docker permission errors | Check that your user can run Docker and read the repository files mounted into the containers |
 
 ## Development checks and dependency baseline
 
-For local redirect load testing and harness verification, see the
-[benchmark guide](benchmarks/README.md). It includes workload fixtures, a pinned
-generator, correctness thresholds, and archived results. Its one-command suite
-builds a disposable stack and compares Mongo-only with warmed Redis at matched rates.
-
-`CACHE_ENABLED` defaults to `true`. Set it to `false` to skip Redis initialization,
-reads and fills, using MongoDB directly while retaining the same HTTP contracts.
-The benchmark suite sets this explicitly; stopping Redis exercises failure fallback
-instead of the cache-disabled mode. Values must be exactly `true` or `false`.
-
-Use Go 1.27.1 and golangci-lint 2.14.0. CI reads the toolchain from `go.mod`; the Docker builder uses the same Go release and downloads locked modules without updating them. Run the following checks from the repository root:
+Use Go 1.27.1 and golangci-lint 2.14.0. Run these from the repository root:
 
 ```sh
 golangci-lint run
@@ -93,31 +157,57 @@ go test -race -coverprofile=/tmp/smallchop-coverage.out ./...
 go tool cover -func=/tmp/smallchop-coverage.out
 go test ./internal/utils -run '^$' -fuzz '^FuzzEncodeDecode$' -fuzztime=5s
 go test ./internal/utils -run '^$' -fuzz '^FuzzDecode$' -fuzztime=5s
+python3 -m unittest discover -s scripts -p 'test_*.py'
 ```
 
-The selected dependency baseline, recorded on 5 October 2026:
+CI reads the Go version from `go.mod`. The Docker build uses the same release and does not update locked modules.
 
-- Go Redis client v9.22.0, MongoDB driver v2.9.1, miniredis v2.39.0, and `x/time` v0.16.0.
-- HTMX 4.0.0 and Tailwind browser 4.3.3; the existing HTMX error-response swap behavior is retained.
-- Redis 8.10.2, MongoDB 9.0.2, Caddy 2.11.6, and Alpine 3.24.2 for the application runtime.
-- GitHub Actions are pinned to release commits.
+The [benchmark guide](benchmarks/README.md) covers load tests, including a one-command comparison of MongoDB alone and MongoDB with a warm Redis cache.
 
-MongoDB 9.0.2 was selected for fresh containers. This baseline does not migrate existing database volumes; changing server major versions requires a supported upgrade path.
+Current dependency versions:
+
+| Area | Versions |
+| --- | --- |
+| Go modules | go-redis v9.22.0, MongoDB driver v2.9.1, Prometheus client v1.25.0, miniredis v2.39.0, `x/time` v0.16.0 |
+| Browser | HTMX 4.0.0, Tailwind browser 4.3.3 |
+| Containers | Redis 8.10.2, Caddy 2.11.6, Alpine 3.24.2 for the app |
+| MongoDB | 9.0.9 locally, 9.0.2 in production Compose |
+
+GitHub Actions are pinned to release commits.
+
+The page sets HTMX's `noSwap` option for 4xx and 5xx responses, so an error body never replaces the result. Editing the URL or submitting the form clears the old result, and failures show a message in `#error`. Keep this behavior when upgrading HTMX.
+
+Local Compose uses MongoDB 9.0.9 because 9.0.2 rejects the Ubuntu kernel used by CI. Changing the image does not migrate existing data. Follow MongoDB's supported upgrade path between major versions.
 
 ## Deployment configuration
 
-Production configuration lives under `deploy/`. Real `.env`, `.env.local`, and `.env.github-actions` files remain ignored at the repository root; copy examples from `deploy/env/` when configuring an environment. Local reference/review documents remain ignored.
+Local Compose is the supported way to run SmallChop. The production files are kept for a future deployment:
 
-Compose paths are anchored to the repository root. The local helper selects them automatically. For a production configuration check, first configure root `.env`, then run from the repository root:
+- `deploy/docker-compose.yml`
+- `deploy/caddy/Caddyfile`
+- `deploy/env/production.env.example`
+
+Copy the environment examples to the repository root and fill them in there. Git ignores `.env`, `.env.local` and `.env.github-actions`.
+
+To check the production configuration, create `.env` and run this from the repository root:
 
 ```sh
 docker compose --project-directory . --env-file .env -f deploy/docker-compose.yml config --quiet
 ```
 
-Use these explicit arguments for direct production Compose commands. Bare `docker compose` does not select the relocated configuration. `--project-directory .` preserves root-relative environment/build paths and the existing default project name; choose any intended override with another `-f` argument. See [Docker's Compose path and project-directory rules](https://docs.docker.com/reference/cli/docker/compose/).
+Pass the same arguments to every production Compose command. Plain `docker compose` will not find the file. `--project-directory .` keeps paths and the default project name relative to the repository root. Add any override with another `-f`. See [Docker's Compose path rules](https://docs.docker.com/reference/cli/docker/compose/).
 
-The CD workflow is manual (`workflow_dispatch`), so opening or merging a PR does not trigger deployment. Before using it, resolve same-commit test gating, explicit immutable image selection, environment replacement, health/smoke checks, rollback, and any required database upgrade. The current production app service declares `build: .`; the Docker Hub image pulled by the workflow is not explicitly selected by Compose. The workflow also appends to `.env` and stops the whole stack before starting it again.
+### Before using the deployment workflow
+
+The [deployment workflow](.github/workflows/go-cd.yml) runs only when started manually. Opening or merging a pull request does not deploy anything. Resolve these problems first:
+
+- **Tests:** the workflow does not check that tests passed for the commit it deploys.
+- **Image selection:** it pushes and pulls `latest`, but Compose uses `build: .` and starts without `--build`. A deploy can therefore run an old image. Select an immutable image explicitly ([#31](https://github.com/xdaybreakerx/SmallChop/issues/31)).
+- **Settings:** it appends to `.env` instead of replacing it ([#25](https://github.com/xdaybreakerx/SmallChop/issues/25)). The stored settings may also lack `PUBLIC_BASE_URL` ([#31](https://github.com/xdaybreakerx/SmallChop/issues/31)).
+- **Restarts and health:** the app, Redis and MongoDB have no restart policy or health checks ([#26](https://github.com/xdaybreakerx/SmallChop/issues/26)).
+- **Rollout:** it stops the whole stack before starting it again, with no smoke check or rollback.
+- **Database:** the upgrade path for existing MongoDB data has not been tested.
 
 ## Submit a pull request
 
-If you'd like to contribute, please fork the repository and open a pull request to the `main` branch.
+Fork the repository, run the [development checks](#development-checks-and-dependency-baseline) and open a pull request against `main`.

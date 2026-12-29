@@ -8,25 +8,56 @@
         <script src="https://cdn.jsdelivr.net/npm/htmx.org@4.0.0/dist/htmx.min.js"></script>
         <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3"></script>
     </head>
-    <body class="bg-gray-100 min-h-screen flex items-center justify-center">
-        <div class="bg-white p-8 rounded-lg shadow-md w-96">
+    <body class="bg-gray-100 min-h-screen flex items-center justify-center p-4">
+        <div class="bg-white p-6 sm:p-8 rounded-lg shadow-md w-full max-w-sm">
             <h1 class="text-2xl font-bold mb-4">SmallChop URL Shortener</h1>
-            <form hx-post="/shorten" hx-target="#result" hx-swap="innerHTML">
+            <form method="post" action="/shorten" hx-disable="input, button" hx-post="/shorten" hx-target="#result" hx-swap="innerHTML">
+                <label for="url" class="block mb-1 font-medium">Destination URL</label>
                 <input
+                    id="url"
                     type="url"
                     name="url"
-                    placeholder="Enter URL to shorten"
+                    placeholder="https://example.com"
                     class="w-full p-2 border rounded mb-4"
                     required
                 />
                 <button
                     type="submit"
-                    class="w-full bg-blue-500 text-white p-2 rounded hover:bg-blue-600"
+                    class="w-full bg-blue-700 text-white p-2 rounded hover:bg-blue-800 disabled:opacity-60"
                 >
                     Shorten URL
                 </button>
             </form>
-            <div id="result"></div>
+            <div id="result" role="status" class="break-all"></div>
+            <p id="error" role="alert" class="text-red-800 mt-4 empty:mt-0"></p>
         </div>
+        <script>
+            const form = document.querySelector("form");
+            const result = document.getElementById("result");
+            const feedback = document.getElementById("error");
+
+            function clearFeedback() {
+                result.replaceChildren();
+                feedback.textContent = "";
+            }
+
+            form.addEventListener("input", clearFeedback);
+            form.addEventListener("htmx:before:request", clearFeedback);
+            form.addEventListener("htmx:response:error", (event) => {
+                const status = event.detail.ctx.response.status;
+                if (status === 429) {
+                    feedback.textContent = "Too many requests. Wait a moment and try again.";
+                } else if (status === 413) {
+                    feedback.textContent = "This URL is too long. Try a shorter one.";
+                } else if (status === 400) {
+                    feedback.textContent = "Enter a full http:// or https:// URL, up to 2,048 bytes, without a username or password.";
+                } else {
+                    feedback.textContent = "Couldn’t shorten this URL. Try again later.";
+                }
+            });
+            form.addEventListener("htmx:error", () => {
+                feedback.textContent = "Couldn’t reach SmallChop. Check your connection and try again.";
+            });
+        </script>
     </body>
 </html>
