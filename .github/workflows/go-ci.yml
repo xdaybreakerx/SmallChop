@@ -39,6 +39,7 @@ jobs:
                   sh -n scripts/local.sh
                   cp deploy/env/local.env.example .env.local
                   docker compose --project-directory . --env-file .env.local -f deploy/compose.local.yml config --quiet
+                  docker compose --project-directory . --env-file .env.local -f deploy/compose.local.yml --profile monitoring config --quiet
 
             - name: Run Golangci-lint
               uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
@@ -70,6 +71,7 @@ jobs:
                   echo "69b8fa6c5edd912da5f5ad1d8a89520c325cd859a0838b30bf98621e593dac89  $RUNNER_TEMP/$archive" | sha256sum --check
                   tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
                   "$RUNNER_TEMP/prometheus-${version}.linux-amd64/promtool" test rules scripts/testdata/error-ratio.test.yml
+                  "$RUNNER_TEMP/prometheus-${version}.linux-amd64/promtool" check config deploy/monitoring/prometheus.yml
 
             - name: Upload coverage diagnostics
               if: always()

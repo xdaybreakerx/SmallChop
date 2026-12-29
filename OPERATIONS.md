@@ -140,6 +140,20 @@ The four bounds below 5 ms cover the range clients saw in the [redirect qualific
 
 To compare one run, scrape the bucket counters immediately before and after the measured phase and apply `histogram_quantile` to the increase. Report it beside k6's p95 and state what each one covers.
 
+### Local Prometheus and Grafana profile
+
+`deploy/compose.local.yml` includes an opt-in `monitoring` profile for inspecting live metrics locally without changing the default stack, CI or disposable verification scripts:
+
+```sh
+COMPOSE_PROFILES=monitoring scripts/local.sh up
+```
+
+Pass `COMPOSE_PROFILES=monitoring` with subsequent `scripts/local.sh` commands (`status`, `logs`, `stop`, `down`, `reset --delete-local-data`) so Compose includes the profiled containers, or invoke `docker compose` directly with `--profile monitoring`.
+
+- **Prometheus** (`prom/prometheus:v3.13.7`) joins only the backend Compose network, scrapes `http://app:9090/metrics` (`job="smallchop"`) every 15 seconds, keeps at most 24 hours / 256 MB of local TSDB data in the `prometheus-data` volume and publishes no host port. If you override the app's metrics bind address away from `:9090` on the internal network, update [deploy/monitoring/prometheus.yml](deploy/monitoring/prometheus.yml) to match.
+- **Grafana** (`grafana/grafana-oss:13.4.1`) binds to loopback only at `http://127.0.0.1:3000` (configurable via `LOCAL_GRAFANA_PORT` in `.env.local`), enables read-only anonymous viewing with login and sign-up disabled, and pre-provisions the Prometheus datasource and `SmallChop Overview` home dashboard.
+- The provisioned dashboard covers scrape health (`up{job="smallchop"}`), the `promtool`-tested HTTP 5xx server-error ratio, HTTP request rate by route and status class, redirect cache hit ratio, redirect latency p95/p99, rate-limited requests (429) and dependency failures by dependency and operation.
+
 ## Request logs
 
 The app writes JSON logs to stdout. Every application request gets a server-generated `X-Request-ID`, which replaces any ID sent by the caller. Every completed request is counted in the metrics, but **not every request is logged**. A logged request produces one `http request completed` event. The first matching row decides:
