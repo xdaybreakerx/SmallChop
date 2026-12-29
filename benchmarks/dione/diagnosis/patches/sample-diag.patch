@@ -1,0 +1,78 @@
+diff --git a/cmd/server/main.go b/cmd/server/main.go
+index de2c64e..997f912 100644
+--- a/cmd/server/main.go
++++ b/cmd/server/main.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"log/slog"
+ 	"net/http"
++	_ "net/http/pprof"
+ 	"os"
+ 	"os/signal"
+ 	"syscall"
+@@ -95,6 +96,7 @@ func run() error {
+ 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+ 		WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
+ 	}
++	go func() { _ = http.ListenAndServe("127.0.0.1:6060", nil) }()
+ 	logger.Info("HTTP listeners starting", "application_address", srv.Addr, "metrics_address", metricsServer.Addr)
+ 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+ 	defer stop()
+diff --git a/internal/observability/observability.go b/internal/observability/observability.go
+index 5effe01..ad8170a 100644
+--- a/internal/observability/observability.go
++++ b/internal/observability/observability.go
+@@ -8,6 +8,7 @@ import (
+ 	"log/slog"
+ 	"net/http"
+ 	"strconv"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/prometheus/client_golang/prometheus"
+@@ -26,6 +27,13 @@ type Observer struct {
+ 
+ type requestIDKey struct{}
+ 
++type requestState struct {
++	id     string
++	warned atomic.Bool
++}
++
++var sampled atomic.Uint64
++
+ func New(logger *slog.Logger) *Observer {
+ 	o := &Observer{
+ 		registry: prometheus.NewRegistry(), logger: logger,
+@@ -103,7 +111,11 @@ func (o *Observer) Warn(ctx context.Context, message string, attributes ...any)
+ 	if o == nil || o.logger == nil {
+ 		return
+ 	}
+-	id, _ := ctx.Value(requestIDKey{}).(string)
++	id := ""
++	if state, ok := ctx.Value(requestIDKey{}).(*requestState); ok {
++		state.warned.Store(true)
++		id = state.id
++	}
+ 	o.logger.WarnContext(ctx, message, append(attributes, "request_id", id)...)
+ }
+ 
+@@ -117,7 +129,8 @@ func (o *Observer) HTTP(next http.Handler) http.Handler {
+ 		}
+ 		id := hex.EncodeToString(random[:])
+ 		w.Header().Set("X-Request-ID", id)
+-		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
++		state := &requestState{id: id}
++		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, state))
+ 		response := &responseWriter{ResponseWriter: w}
+ 		next.ServeHTTP(response, r)
+ 		status := response.status
+@@ -129,7 +142,7 @@ func (o *Observer) HTTP(next http.Handler) http.Handler {
+ 		seconds := time.Since(start).Seconds()
+ 		o.requests.WithLabelValues(route, method, class).Inc()
+ 		o.duration.WithLabelValues(route, method, class).Observe(seconds)
+-		if o.logger != nil {
++		if o.logger != nil && (status >= 400 || state.warned.Load() || sampled.Add(1)%100 == 0) {
+ 			o.logger.InfoContext(r.Context(), "http request completed", "request_id", id, "route", route, "method", method, "status", status, "duration_seconds", seconds)
+ 		}
+ 	})

@@ -1,0 +1,55 @@
+diff --git a/internal/observability/observability.go b/internal/observability/observability.go
+index 5effe01..18fa0c1 100644
+--- a/internal/observability/observability.go
++++ b/internal/observability/observability.go
+@@ -65,7 +65,7 @@ func (o *Observer) CacheRead(ctx context.Context, outcome string) {
+ 	default:
+ 		return
+ 	}
+-	o.cacheReads.WithLabelValues(outcome).Inc()
++
+ 	if outcome == "error" {
+ 		o.DependencyFailure(ctx, "redis", "get")
+ 	}
+@@ -79,7 +79,7 @@ func (o *Observer) CacheFill(ctx context.Context, failed bool) {
+ 	if failed {
+ 		outcome = "error"
+ 	}
+-	o.cacheFills.WithLabelValues(outcome).Inc()
++	_ = outcome
+ 	if failed {
+ 		o.DependencyFailure(ctx, "redis", "set")
+ 	}
+@@ -109,7 +109,6 @@ func (o *Observer) Warn(ctx context.Context, message string, attributes ...any)
+ 
+ func (o *Observer) HTTP(next http.Handler) http.Handler {
+ 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		start := time.Now()
+ 		var random [16]byte
+ 		if _, err := rand.Read(random[:]); err != nil {
+ 			http.Error(w, "Could not allocate request ID", http.StatusInternalServerError)
+@@ -120,18 +119,6 @@ func (o *Observer) HTTP(next http.Handler) http.Handler {
+ 		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
+ 		response := &responseWriter{ResponseWriter: w}
+ 		next.ServeHTTP(response, r)
+-		status := response.status
+-		if status == 0 {
+-			status = http.StatusOK
+-		}
+-		route, method := routeLabel(r), methodLabel(r.Method)
+-		class := strconv.Itoa(status/100) + "xx"
+-		seconds := time.Since(start).Seconds()
+-		o.requests.WithLabelValues(route, method, class).Inc()
+-		o.duration.WithLabelValues(route, method, class).Observe(seconds)
+-		if o.logger != nil {
+-			o.logger.InfoContext(r.Context(), "http request completed", "request_id", id, "route", route, "method", method, "status", status, "duration_seconds", seconds)
+-		}
+ 	})
+ }
+ 
+@@ -184,3 +171,5 @@ func (w *responseWriter) Write(body []byte) (int, error) {
+ 	}
+ 	return w.ResponseWriter.Write(body)
+ }
++
++var _, _ = time.Now, strconv.Itoa

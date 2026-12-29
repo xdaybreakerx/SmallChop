@@ -1,0 +1,20 @@
+diff --git a/cmd/server/main.go b/cmd/server/main.go
+index de2c64e..997f912 100644
+--- a/cmd/server/main.go
++++ b/cmd/server/main.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"log/slog"
+ 	"net/http"
++	_ "net/http/pprof"
+ 	"os"
+ 	"os/signal"
+ 	"syscall"
+@@ -95,6 +96,7 @@ func run() error {
+ 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+ 		WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
+ 	}
++	go func() { _ = http.ListenAndServe("127.0.0.1:6060", nil) }()
+ 	logger.Info("HTTP listeners starting", "application_address", srv.Addr, "metrics_address", metricsServer.Addr)
+ 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+ 	defer stop()

@@ -49,6 +49,12 @@ The deployment configuration uses Docker Compose for a single host. Keeping one 
 
 See the [request contract and configuration](CONTRIBUTING.md#request-behavior-and-configuration) for exact limits and status behavior, and the [local smoke commands](CONTRIBUTING.md#running-locally) to reproduce the basic flow.
 
+## Benchmarks and reliability
+
+[The Dione study](benchmarks/dione/README.md) compares the baseline, full request logging and sampled logging. All 24 final runs passed correctness and load checks. Tail latency still exceeded the predeclared regression thresholds at 5,000 and 11,000 requests/s.
+
+During a simulated Redis outage with stalled log output, all 60,002 redirects succeeded across two runs, while about 48% of warnings were lost. The [operations guide](OPERATIONS.md) explains Docker logging, metrics and recovery checks.
+
 ## CI and delivery
 
 [CI](.github/workflows/go-ci.yml) runs on pull requests and pushes to `main`. It rejects Go formatting changes, validates local Compose configuration and helper syntax, runs golangci-lint, `go vet`, race-enabled tests and the script unit tests, and exercises bounded encoding/decoding fuzz targets. Coverage is uploaded as a diagnostic artifact. Local commit hooks run formatting, lint, and tests.

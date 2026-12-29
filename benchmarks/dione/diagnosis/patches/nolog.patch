@@ -1,0 +1,14 @@
+diff --git a/internal/observability/observability.go b/internal/observability/observability.go
+index 5effe01..c3ddd26 100644
+--- a/internal/observability/observability.go
++++ b/internal/observability/observability.go
+@@ -129,9 +129,6 @@ func (o *Observer) HTTP(next http.Handler) http.Handler {
+ 		seconds := time.Since(start).Seconds()
+ 		o.requests.WithLabelValues(route, method, class).Inc()
+ 		o.duration.WithLabelValues(route, method, class).Observe(seconds)
+-		if o.logger != nil {
+-			o.logger.InfoContext(r.Context(), "http request completed", "request_id", id, "route", route, "method", method, "status", status, "duration_seconds", seconds)
+-		}
+ 	})
+ }
+ 

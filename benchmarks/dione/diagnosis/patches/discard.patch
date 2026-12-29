@@ -1,0 +1,30 @@
+diff --git a/internal/observability/observability.go b/internal/observability/observability.go
+index 5effe01..457d015 100644
+--- a/internal/observability/observability.go
++++ b/internal/observability/observability.go
+@@ -5,6 +5,7 @@ import (
+ 	"context"
+ 	"crypto/rand"
+ 	"encoding/hex"
++	"io"
+ 	"log/slog"
+ 	"net/http"
+ 	"strconv"
+@@ -26,6 +27,8 @@ type Observer struct {
+ 
+ type requestIDKey struct{}
+ 
++var discard = slog.New(slog.NewJSONHandler(io.Discard, nil))
++
+ func New(logger *slog.Logger) *Observer {
+ 	o := &Observer{
+ 		registry: prometheus.NewRegistry(), logger: logger,
+@@ -130,7 +133,7 @@ func (o *Observer) HTTP(next http.Handler) http.Handler {
+ 		o.requests.WithLabelValues(route, method, class).Inc()
+ 		o.duration.WithLabelValues(route, method, class).Observe(seconds)
+ 		if o.logger != nil {
+-			o.logger.InfoContext(r.Context(), "http request completed", "request_id", id, "route", route, "method", method, "status", status, "duration_seconds", seconds)
++			discard.InfoContext(r.Context(), "http request completed", "request_id", id, "route", route, "method", method, "status", status, "duration_seconds", seconds)
+ 		}
+ 	})
+ }
