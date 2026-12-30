@@ -10,6 +10,9 @@ jobs:
         runs-on: ubuntu-latest
         permissions:
             contents: read
+        outputs:
+            digest: ${{ steps.publish.outputs.digest }}
+            revision: ${{ steps.publish.outputs.revision }}
 
         steps:
             - name: Checkout code
@@ -21,13 +24,35 @@ jobs:
                   go-version-file: go.mod
 
             - name: Build Docker image
-              run: docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/gochop-it .
+              env:
+                  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+                  IMAGE_REVISION: ${{ github.sha }}
+              run: |
+                  set -eu
+                  docker build --label "org.opencontainers.image.revision=${IMAGE_REVISION}" -t "${DOCKERHUB_USERNAME}/gochop-it:${IMAGE_REVISION}" .
 
             - name: Log in to DockerHub
-              run: echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
+              env:
+                  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+                  DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+              run: printf '%s' "${DOCKERHUB_TOKEN}" | docker login -u "${DOCKERHUB_USERNAME}" --password-stdin
 
             - name: Push Docker image
-              run: docker push ${{ secrets.DOCKERHUB_USERNAME }}/gochop-it:latest
+              id: publish
+              env:
+                  DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+                  IMAGE_REVISION: ${{ github.sha }}
+              run: |
+                  set -eu
+                  image_ref="${DOCKERHUB_USERNAME}/gochop-it:${IMAGE_REVISION}"
+                  docker push "${image_ref}"
+                  digest=$(docker inspect --format='{{index .RepoDigests 0}}' "${image_ref}" | cut -d@ -f2)
+                  if ! printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+                      echo "Failed to resolve immutable image digest" >&2
+                      exit 1
+                  fi
+                  echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+                  echo "revision=${IMAGE_REVISION}" >> "$GITHUB_OUTPUT"
 
     deploy:
         runs-on: ubuntu-latest
@@ -42,18 +67,48 @@ jobs:
                   username: ${{ secrets.DO_SSH_USER }}
                   key: ${{ secrets.DO_SSH_PRIVATE_KEY }}
                   script: |
-                      # Navigate to the project directory or clone it if it doesn't exist
-                      cd /root/gochop-it || git clone https://github.com/xdaybreakerx/SmallChop /root/gochop-it
+                      set -eu
+                      image_revision="${{ needs.build.outputs.revision }}"
+                      image_digest="${{ needs.build.outputs.digest }}"
+                      deploy_image="${{ secrets.DOCKERHUB_USERNAME }}/gochop-it@${image_digest}"
+
+                      case "$image_revision" in
+                          [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+                          *) echo "Invalid image revision" >&2; exit 1 ;;
+                      esac
+                      if ! printf '%s' "$image_digest" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+                          echo "Invalid image digest" >&2
+                          exit 1
+                      fi
+
+                      # Clone or update the repository to the exact revision built above
+                      if [ ! -d /root/gochop-it/.git ]; then
+                          git clone https://github.com/xdaybreakerx/SmallChop /root/gochop-it
+                      fi
                       cd /root/gochop-it
-                      git pull origin main
+                      git fetch origin
+                      git checkout --detach "$image_revision"
+                      test "$(git rev-parse HEAD)" = "$image_revision"
 
-                      # Pull the latest Docker image
-                      docker pull ${{ secrets.DOCKERHUB_USERNAME }}/gochop-it:latest
+                      # Pull the immutable image digest built for this commit
+                      docker pull "$deploy_image"
 
-                      # Create the .env file
-                      touch .env
-                      echo "${{secrets.PRODUCTION_ENV}}" >> .env
+                      # Replace .env from PRODUCTION_ENV alone (atomic write, 0600, validates PUBLIC_BASE_URL)
+                      sh scripts/write-production-env.sh .env <<'__SMALLCHOP_ENV_EOF__'
+                      ${{ secrets.PRODUCTION_ENV }}
+                      __SMALLCHOP_ENV_EOF__
 
-                      # Restart the Docker services
-                      docker compose --project-directory . --env-file .env -f deploy/docker-compose.yml down
-                      docker compose --project-directory . --env-file .env -f deploy/docker-compose.yml up -d
+                      # Validate Compose config before updating services
+                      APP_IMAGE="$deploy_image" docker compose --project-directory . --env-file .env -f deploy/docker-compose.yml config --quiet
+
+                      # Start or update services and wait for healthchecks
+                      APP_IMAGE="$deploy_image" docker compose --project-directory . --env-file .env -f deploy/docker-compose.yml up -d --wait --wait-timeout 180
+
+                      # Confirm the running app container matches the pulled image and commit revision
+                      app_container=$(APP_IMAGE="$deploy_image" docker compose --project-directory . --env-file .env -f deploy/docker-compose.yml ps -q app)
+                      test -n "$app_container"
+                      running_image_id=$(docker inspect --format='{{.Image}}' "$app_container")
+                      pulled_image_id=$(docker image inspect --format='{{.Id}}' "$deploy_image")
+                      test "$running_image_id" = "$pulled_image_id"
+                      running_revision=$(docker inspect --format='{{index .Config.Labels "org.opencontainers.image.revision"}}' "$app_container")
+                      test "$running_revision" = "$image_revision"

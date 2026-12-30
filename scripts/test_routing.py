@@ -95,6 +95,7 @@ class RoutingCheckTests(unittest.TestCase):
         self.assertTrue(values["DOMAIN_NAME"].endswith(".test"))
         self.assertEqual(values["EMAIL"], "internal")
         self.assertEqual(values["METRICS_LISTEN_ADDR"], "")
+        self.assertEqual(values["APP_IMAGE"], f"{check.PROJECT}/app:local-test")
         caddyfile = (check.ROOT / "deploy/caddy/Caddyfile").read_text()
         self.assertIn("{$DOMAIN_NAME}", caddyfile)
         self.assertIn("tls {$EMAIL}", caddyfile)

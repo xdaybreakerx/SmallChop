@@ -42,7 +42,7 @@ def settings():
     values = dict(line.split("=", 1) for line in lines if line and not line.startswith(("#", "LOCAL_")))
     values.update(DOMAIN_NAME=HOST, EMAIL="internal", PUBLIC_BASE_URL=f"https://{HOST}",
                   PROXY_SUBNET="172.30.84.0/29", PROXY_IP="172.30.84.2", APP_PROXY_IP="172.30.84.3",
-                  METRICS_LISTEN_ADDR="")
+                  METRICS_LISTEN_ADDR="", APP_IMAGE=f"{PROJECT}/app:local-test")
     return values
 
 
@@ -65,28 +65,15 @@ def app_traffic(metrics):
 def overrides(env):
     env_file = f"    env_file: !override [{json.dumps(str(env))}]\n"
     environment = "services:\n" + "".join(f"  {name}:\n{env_file}" for name in ["caddy", "app", "mongo", "redis"])
-    # Test-only changes: a free loopback port, and Mongo readiness before the app's required probe.
+    # Test-only changes: a free loopback port, a local build for APP_IMAGE, and Mongo 9.0.9 for CI.
     runtime = '''services:
   caddy:
     ports: !override ["127.0.0.1::443"]
   app:
-    depends_on: !override
-      mongo: {condition: service_healthy}
-      redis: {condition: service_started}
+    build: .
   mongo:
     # Match compose.local.yml. MongoDB 9.0.2 rejects the hosted Ubuntu kernel (SERVER-131779).
     image: mongo:9.0.9
-    healthcheck:
-      test:
-        - CMD-SHELL
-        - >-
-          mongosh --quiet --host mongo --username "$$MONGO_APP_USERNAME"
-          --password "$$MONGO_APP_PASSWORD" --authenticationDatabase "$$MONGO_DB_NAME"
-          "$$MONGO_DB_NAME" --eval 'if (!db.runCommand({ping: 1}).ok) quit(1)'
-      interval: 2s
-      timeout: 5s
-      start_period: 10s
-      retries: 30
 '''
     return environment, runtime
 
