@@ -108,6 +108,10 @@ See the Docker docs on [static IPs](https://docs.docker.com/reference/compose-fi
 
 `CACHE_ENABLED` defaults to `true`. Set it to `false` to run without Redis: the app skips all cache connections, reads and fills and otherwise behaves the same. Only `true` and `false` are accepted. Stopping Redis is a different test because it exercises the failure fallback.
 
+**Metrics listener**
+
+`METRICS_LISTEN_ADDR` sets the bind address for Prometheus `/metrics` scraping. It accepts `host:port` or `:port` with an empty host or exact IP address (no hostnames or zone IDs) and a port from `1` to `65535` other than `8080`. Outside Compose, it defaults to `127.0.0.1:9090`. Both Compose files set `${METRICS_LISTEN_ADDR:-:9090}` on the unpublished internal network so backend collectors can scrape `http://app:9090/metrics`. The metrics listener has no application authentication and must not be published publicly; see [OPERATIONS.md](OPERATIONS.md) for loopback and private-interface guidance.
+
 ### Dependency budgets and failure checks
 
 | Setting | Default | What it limits |

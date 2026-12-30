@@ -1,8 +1,16 @@
 # Operating SmallChop
 
-The app has two HTTP listeners. Caddy forwards application traffic to port 8080. Metrics use port 9090, which Compose does not publish and Caddy does not route. A collector on the backend network can scrape `http://app:9090/metrics`. A public `/metrics` request returns 404.
+The app has two HTTP listeners. Caddy forwards application traffic to port 8080, which never serves `/metrics` (application `/metrics` returns 404). Metrics are served on a separate listener configured with `METRICS_LISTEN_ADDR`.
 
-Outside Compose, the metrics listener binds `:9090` on every interface with no authentication. Restrict it with a firewall. [#45](https://github.com/xdaybreakerx/SmallChop/issues/45) tracks a configurable address.
+`METRICS_LISTEN_ADDR` has **no application authentication** and no TLS. Do not publish the metrics port by default.
+
+- **Standalone binary default:** `127.0.0.1:9090` (IPv4 loopback only).
+- **Compose default:** `deploy/docker-compose.yml` and `deploy/compose.local.yml` set `METRICS_LISTEN_ADDR` to `${METRICS_LISTEN_ADDR:-:9090}` without publishing any app port, and Caddy does not route to it. A collector on the Compose backend network can scrape `http://app:9090/metrics`.
+- **Loopback deployments:** leave `METRICS_LISTEN_ADDR` unset (`127.0.0.1:9090`) or set `[::1]:9090` for a local collector or tunnel.
+- **Private-interface deployments:** set an explicit private interface IP and port, such as `10.0.0.5:9090` or `[fd00::5]:9090`, and restrict access with host or network firewall rules.
+- **All-interface binds:** `:9090`, `0.0.0.0:9090` or `[::]:9090` should only be used inside an unpublished container network or behind strict firewall rules.
+
+Valid values use `host:port` or `:port` with an empty host or IP literal (no hostnames, URLs, paths or IPv6 zone IDs) and a port from `1` to `65535` other than application port `8080`. Invalid values or an already-occupied port cause the app to exit at startup.
 
 ## Health and dependency contract
 
@@ -10,7 +18,7 @@ Outside Compose, the metrics listener binds `:9090` on every interface with no a
 | --- | --- | --- |
 | `GET /livez` | 200 while the process can serve HTTP | None |
 | `GET /readyz` | 200 when required MongoDB is reachable; otherwise 503 | One Mongo ping bounded by the smaller of `MONGO_TIMEOUT`/`REQUEST_TIMEOUT` and the caller's context |
-| `GET :9090/metrics` | Prometheus text exposition | None |
+| `GET /metrics` (on `METRICS_LISTEN_ADDR`) | Prometheus text exposition; no authentication | None |
 
 Health endpoints also accept HEAD and return `Cache-Control: no-store`. Other methods return 405.
 

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"math"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -31,13 +32,18 @@ func DefaultTimeouts() Timeouts {
 	return Timeouts{Request: 3 * time.Second, Mongo: 2 * time.Second, Cache: 150 * time.Millisecond, Startup: 10 * time.Second}
 }
 
+const DefaultMetricsListenAddr = "127.0.0.1:9090"
+
+const appPort = 8080
+
 type Config struct {
-	CacheEnabled   bool
-	Timeouts       Timeouts
-	PublicBaseURL  string
-	TrustedProxies []netip.Addr
-	CreatePolicy   RatePolicy
-	RedirectPolicy RatePolicy
+	CacheEnabled      bool
+	Timeouts          Timeouts
+	PublicBaseURL     string
+	MetricsListenAddr string
+	TrustedProxies    []netip.Addr
+	CreatePolicy      RatePolicy
+	RedirectPolicy    RatePolicy
 }
 
 func Load() (Config, error) { return load(os.Getenv) }
@@ -63,6 +69,10 @@ func load(getenv func(string) string) (Config, error) {
 		return cfg, fmt.Errorf("PUBLIC_BASE_URL has an %w", err)
 	}
 	cfg.PublicBaseURL = strings.TrimSuffix(base.String(), "/")
+	cfg.MetricsListenAddr, err = parseMetricsListenAddr(getenv("METRICS_LISTEN_ADDR"))
+	if err != nil {
+		return cfg, err
+	}
 	if raw := getenv("TRUSTED_PROXY_IPS"); raw != "" {
 		for _, value := range strings.Split(raw, ",") {
 			ip, err := netip.ParseAddr(strings.TrimSpace(value))
@@ -116,4 +126,32 @@ func policy(getenv func(string) string, prefix string, defaultRate float64, defa
 		p.Burst = n
 	}
 	return p, nil
+}
+
+func parseMetricsListenAddr(raw string) (string, error) {
+	if raw == "" {
+		return DefaultMetricsListenAddr, nil
+	}
+	host, portStr, err := net.SplitHostPort(raw)
+	if err != nil {
+		return "", fmt.Errorf("METRICS_LISTEN_ADDR must be host:port with an empty host or IP address and a port from 1 to 65535")
+	}
+	port, err := strconv.ParseUint(portStr, 10, 16)
+	if err != nil || port == 0 || strconv.FormatUint(port, 10) != portStr {
+		return "", fmt.Errorf("METRICS_LISTEN_ADDR port must be an integer from 1 to 65535")
+	}
+	if port == appPort {
+		return "", fmt.Errorf("METRICS_LISTEN_ADDR must not use application port %d", appPort)
+	}
+	if host == "" {
+		if raw != ":"+portStr {
+			return "", fmt.Errorf("METRICS_LISTEN_ADDR must be host:port with an empty host or IP address and a port from 1 to 65535")
+		}
+		return ":" + portStr, nil
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || ip.Zone() != "" || ip.Is4In6() || (strings.HasPrefix(raw, "[") && ip.Is4()) {
+		return "", fmt.Errorf("METRICS_LISTEN_ADDR host must be empty or an IP address without a zone")
+	}
+	return net.JoinHostPort(ip.String(), portStr), nil
 }

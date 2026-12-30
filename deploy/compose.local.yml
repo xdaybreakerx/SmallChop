@@ -33,6 +33,7 @@ services:
     environment:
       PUBLIC_BASE_URL: http://127.0.0.1:${LOCAL_HTTP_PORT:-8080}
       TRUSTED_PROXY_IPS: ${LOCAL_PROXY_IP:-172.30.80.2}
+      METRICS_LISTEN_ADDR: ${METRICS_LISTEN_ADDR:-:9090}
     networks:
       proxy:
         ipv4_address: ${LOCAL_APP_PROXY_IP:-172.30.80.3}
