@@ -17,9 +17,14 @@ import (
 )
 
 func main() {
-	if err := run(); err != nil {
-		os.Exit(1)
+	os.Exit(exitCode(run()))
+}
+
+func exitCode(err error) int {
+	if err != nil {
+		return 1
 	}
+	return 0
 }
 
 func run() error {
@@ -112,29 +117,4 @@ func newServers(appAddr string, mux http.Handler, cfg config.Config, observer *o
 		WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
 	}
 	return srv, metricsServer
-}
-
-// A listener failure stops both servers; shutdown shares a bounded budget.
-func serve(ctx context.Context, servers ...*http.Server) error {
-	serverErrors := make(chan error, len(servers))
-	for _, server := range servers {
-		go func() { serverErrors <- server.ListenAndServe() }()
-	}
-	var failure error
-	select {
-	case <-ctx.Done():
-	case err := <-serverErrors:
-		if err != http.ErrServerClosed {
-			failure = err
-		}
-	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	for _, server := range servers {
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			slog.Warn("HTTP shutdown budget exceeded")
-			_ = server.Close()
-		}
-	}
-	return failure
 }
