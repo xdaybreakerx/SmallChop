@@ -45,6 +45,18 @@ The helper always uses `deploy/compose.local.yml`, `.env.local` and the `smallch
 
 `reset` only accepts these local project names, so it cannot delete the production volumes. Don't use it to migrate production storage. See [Docker's project-name rules](https://docs.docker.com/compose/how-tos/project-name/) for how Compose separates projects.
 
+### Optional local Prometheus and Grafana
+
+The default local stack starts only Caddy, the app, Redis and MongoDB. To also start Prometheus and Grafana with a pre-provisioned SmallChop dashboard, opt in to the `monitoring` Compose profile:
+
+```sh
+COMPOSE_PROFILES=monitoring scripts/local.sh up
+```
+
+Open http://127.0.0.1:3000 (read-only anonymous viewer, bound to loopback only). If port 3000 is taken, change `LOCAL_GRAFANA_PORT` in `.env.local`. Prometheus stays unpublished on the backend Compose network and scrapes `http://app:9090/metrics` with 24h / 256 MB retention.
+
+Pass `COMPOSE_PROFILES=monitoring` to `status`, `logs`, `stop`, `down` and `reset --delete-local-data` so those commands include Prometheus and Grafana. Default `scripts/local.sh up`, CI and disposable verification scripts remain unaffected. See [OPERATIONS.md](OPERATIONS.md#local-prometheus-and-grafana-profile) for details of the provisioned dashboard panels.
+
 ### Request behavior and configuration
 
 **Creating links**
@@ -175,6 +187,7 @@ Current dependency versions:
 | Go modules | go-redis v9.22.0, MongoDB driver v2.9.1, Prometheus client v1.25.0, miniredis v2.39.0, `x/time` v0.16.0 |
 | Browser | HTMX 4.0.0, Tailwind browser 4.3.3 |
 | Containers | Redis 8.10.2, Caddy 2.11.6, Alpine 3.24.2 for the app |
+| Optional local monitoring | Prometheus 3.13.7, Grafana OSS 13.4.1 |
 | MongoDB | 9.0.9 locally, 9.0.2 in production Compose |
 
 GitHub Actions are pinned to release commits.
