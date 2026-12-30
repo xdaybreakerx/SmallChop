@@ -206,7 +206,7 @@ Local Compose is the supported way to run SmallChop. The production files are ke
 
 Copy the environment examples to the repository root and fill them in there. Git ignores `.env`, `.env.local` and `.env.github-actions`.
 
-To check the production configuration, create `.env` and run this from the repository root:
+To check the production configuration, create `.env` (including `APP_IMAGE` and `PUBLIC_BASE_URL`) and run this from the repository root:
 
 ```sh
 docker compose --project-directory . --env-file .env -f deploy/docker-compose.yml config --quiet
@@ -216,13 +216,15 @@ Pass the same arguments to every production Compose command. Plain `docker compo
 
 ### Before using the deployment workflow
 
-The [deployment workflow](.github/workflows/go-cd.yml) runs only when started manually. Opening or merging a pull request does not deploy anything. Resolve these problems first:
+The [deployment workflow](.github/workflows/go-cd.yml) runs only when started manually. Opening or merging a pull request does not deploy anything.
+
+It checks out the built commit, pulls that commit's immutable `@sha256:...` image digest, replaces `.env` atomically (mode `0600`) from `PRODUCTION_ENV` alone via `scripts/write-production-env.sh`, validates `PUBLIC_BASE_URL` and the Compose configuration before updating containers, waits for healthchecks (`up -d --wait`) and confirms the running app matches the pulled image and commit revision. All production services use `restart: unless-stopped`, with MongoDB gated as healthy before the app starts and Redis kept optional.
+
+Resolve or verify these remaining prerequisites before running a manual deploy:
 
 - **Tests:** the workflow does not check that tests passed for the commit it deploys.
-- **Image selection:** it pushes and pulls `latest`, but Compose uses `build: .` and starts without `--build`. A deploy can therefore run an old image. Select an immutable image explicitly ([#31](https://github.com/xdaybreakerx/SmallChop/issues/31)).
-- **Settings:** it appends to `.env` instead of replacing it ([#25](https://github.com/xdaybreakerx/SmallChop/issues/25)). The stored settings may also lack `PUBLIC_BASE_URL` ([#31](https://github.com/xdaybreakerx/SmallChop/issues/31)).
-- **Restarts and health:** the app, Redis and MongoDB have no restart policy or health checks ([#26](https://github.com/xdaybreakerx/SmallChop/issues/26)).
-- **Rollout:** it stops the whole stack before starting it again, with no smoke check or rollback.
+- **Production settings:** confirm the stored `PRODUCTION_ENV` GitHub secret matches `deploy/env/production.env.example` and includes a valid `PUBLIC_BASE_URL` (the workflow refuses to replace `.env` or start Compose without it).
+- **Rollout:** the workflow has no post-deploy HTTP smoke check or automatic rollback.
 - **Database:** the upgrade path for existing MongoDB data has not been tested.
 
 ## Submit a pull request

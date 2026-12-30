@@ -34,12 +34,22 @@ jobs:
                   gofmt -s -w .
                   git diff --exit-code -- '*.go'
 
-            - name: Validate local deployment configuration
+            - name: Validate deployment configuration
               run: |
                   sh -n scripts/local.sh
+                  sh -n scripts/write-production-env.sh
                   cp deploy/env/local.env.example .env.local
                   docker compose --project-directory . --env-file .env.local -f deploy/compose.local.yml config --quiet
                   docker compose --project-directory . --env-file .env.local -f deploy/compose.local.yml --profile monitoring config --quiet
+                  cp deploy/env/production.env.example .env
+                  APP_IMAGE="example/gochop-it@sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+                      docker compose --project-directory . --env-file .env -f deploy/docker-compose.yml config --quiet
+                  grep -v '^PUBLIC_BASE_URL=' deploy/env/production.env.example > .env
+                  ! APP_IMAGE="example/gochop-it@sha256:0000000000000000000000000000000000000000000000000000000000000000" \
+                      docker compose --project-directory . --env-file .env -f deploy/docker-compose.yml config --quiet 2>/dev/null
+                  grep -v '^APP_IMAGE=' deploy/env/production.env.example > .env
+                  ! docker compose --project-directory . --env-file .env -f deploy/docker-compose.yml config --quiet 2>/dev/null
+                  rm -f .env
 
             - name: Run Golangci-lint
               uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0

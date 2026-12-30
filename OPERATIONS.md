@@ -251,7 +251,7 @@ python3 scripts/check-production-routing.py > /tmp/smallchop-routing-check.json
 
 It runs `deploy/docker-compose.yml` with the unmodified `deploy/caddy/Caddyfile`, temporary example credentials and the test host `smallchop.test`. No DNS or hosts-file change is needed. `EMAIL=internal` makes Caddy use its internal CA, so no public certificate is requested. The check trusts only that CA.
 
-The test overrides three things: it uses MongoDB 9.0.9, because 9.0.2 rejects the Ubuntu kernel on GitHub's runners; it binds Caddy's port 443 to a free loopback port; and it waits for MongoDB before starting the app.
+The test overrides three things: it uses MongoDB 9.0.9, because 9.0.2 rejects the Ubuntu kernel on GitHub's runners; it binds Caddy's port 443 to a free loopback port; and it adds `build: .` to build the checked-out app under a synthetic local `APP_IMAGE`. It uses `deploy/docker-compose.yml`'s own healthchecks and dependency gating.
 
 It checks that:
 

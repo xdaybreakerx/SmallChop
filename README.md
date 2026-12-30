@@ -74,13 +74,9 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 
 ## Deployment
 
-Local Compose is the supported way to run SmallChop. Before running the manual [deployment workflow](.github/workflows/go-cd.yml), fix these issues:
+Local Compose is the supported way to run SmallChop. The manual [deployment workflow](.github/workflows/go-cd.yml) replaces `.env` from `PRODUCTION_ENV` alone ([#25](https://github.com/xdaybreakerx/SmallChop/issues/25)), configures restart policies and health gating for the app, Redis and MongoDB ([#26](https://github.com/xdaybreakerx/SmallChop/issues/26)), deploys the built commit's immutable image digest and requires `PUBLIC_BASE_URL` ([#31](https://github.com/xdaybreakerx/SmallChop/issues/31)).
 
-- [#25](https://github.com/xdaybreakerx/SmallChop/issues/25): each deploy appends to the server's `.env`, leaving old settings behind.
-- [#26](https://github.com/xdaybreakerx/SmallChop/issues/26): the app, Redis and MongoDB have no restart policy, and the app can exit if MongoDB starts slowly.
-- [#31](https://github.com/xdaybreakerx/SmallChop/issues/31): a deploy can run an old image, and the production settings may lack the required `PUBLIC_BASE_URL`.
-
-[Deployment configuration](CONTRIBUTING.md#deployment-configuration) lists the remaining prerequisites.
+Verify the stored `PRODUCTION_ENV` secret against `deploy/env/production.env.example` (including `PUBLIC_BASE_URL`) before running a manual deploy. [Deployment configuration](CONTRIBUTING.md#deployment-configuration) lists the remaining prerequisites.
 
 ## Credits
 
