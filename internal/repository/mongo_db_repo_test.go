@@ -136,6 +136,38 @@ func TestFindURLByLongURL(t *testing.T) {
 	}
 }
 
+func TestEnsureIndexes(t *testing.T) {
+	var command bson.Raw
+	monitor := &event.CommandMonitor{Started: func(_ context.Context, started *event.CommandStartedEvent) {
+		command = append(bson.Raw(nil), started.Command...)
+	}}
+	repo := newMockMongoRepoWithMonitor(t, monitor, bson.D{{Key: "ok", Value: 1}})
+	if err := repo.EnsureIndexes(context.Background()); err != nil {
+		t.Fatalf("EnsureIndexes: %v", err)
+	}
+	if name, ok := command.Lookup("createIndexes").StringValueOK(); !ok || name != repo.Collection.Name() {
+		t.Fatalf("unexpected command: %v", command)
+	}
+	index := command.Lookup("indexes", "0").Document()
+	if keys := index.Lookup("key").Document().String(); keys != `{"longURL": {"$numberInt":"1"}}` {
+		t.Errorf("index keys = %s", keys)
+	}
+	if _, err := index.LookupErr("unique"); err == nil {
+		t.Error("index must not be unique: existing databases may hold duplicate URLs")
+	}
+}
+
+func TestEnsureIndexesReportsTimeout(t *testing.T) {
+	repo := newMockMongoRepo(t, bson.D{
+		{Key: "ok", Value: 0}, {Key: "code", Value: 50}, {Key: "codeName", Value: "MaxTimeMSExpired"},
+		{Key: "errmsg", Value: "operation exceeded time limit"},
+	})
+	err := repo.EnsureIndexes(context.Background())
+	if !errors.Is(err, ErrUnavailable) || StartupFailureReason(err) != "timeout" {
+		t.Fatalf("reason = %q (%v)", StartupFailureReason(err), err)
+	}
+}
+
 func TestMongoErrorContracts(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

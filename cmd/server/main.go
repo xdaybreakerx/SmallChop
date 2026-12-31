@@ -40,12 +40,17 @@ func run() error {
 
 	// MongoDB setup
 	mongoRepo, err := repository.NewMongoRepo(ctx)
-	cancel()
 	if err != nil {
+		cancel()
 		logger.Error("required MongoDB startup failed", "reason", repository.StartupFailureReason(err))
 		return err
 	}
 	logger.Info("MongoDB connected")
+	// Creating links is slow without the index, but redirects do not need it, so keep serving.
+	if err := mongoRepo.EnsureIndexes(ctx); err != nil {
+		logger.Warn("longURL index not confirmed; creating links may be slow", "reason", repository.StartupFailureReason(err))
+	}
+	cancel()
 
 	// Redis is optional; keep the client so later requests can recover automatically.
 	var cache handlers.URLCache

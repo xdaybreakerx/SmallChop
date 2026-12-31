@@ -57,6 +57,15 @@ func NewMongoRepo(ctx context.Context) (*MongoRepo, error) {
 	return repo, nil
 }
 
+// EnsureIndexes creates the index behind the longURL lookup in SaveURL. Without it, every new URL
+// scans the whole collection. Creating an index that already exists changes nothing.
+func (repo *MongoRepo) EnsureIndexes(ctx context.Context) error {
+	_, err := repo.Collection.Indexes().CreateOne(ctx, mongo.IndexModel{
+		Keys: bson.D{{Key: "longURL", Value: 1}},
+	})
+	return databaseError(err)
+}
+
 // SaveURL saves a new URL document into the MongoDB collection or returns the existing short URL if the long URL already exists
 func (repo *MongoRepo) SaveURL(ctx context.Context, longURL string) (string, error) {
 	sanitizedURL, err := utils.SanitizeURL(longURL)
