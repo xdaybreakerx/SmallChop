@@ -131,7 +131,7 @@ See the Docker docs on [static IPs](https://docs.docker.com/reference/compose-fi
 | `REQUEST_TIMEOUT` | `3s` | All Redis and MongoDB work for one request |
 | `MONGO_TIMEOUT` | `2s` | One MongoDB lookup, or the whole creation sequence |
 | `CACHE_TIMEOUT` | `150ms` | Each cache read or fill, and the Redis check at startup |
-| `STARTUP_TIMEOUT` | `10s` | The required MongoDB check at startup |
+| `STARTUP_TIMEOUT` | `10s` | The required MongoDB check and the `longURL` index build at startup |
 
 Values are Go durations above zero and up to `1m`. If the incoming request has an earlier deadline, that deadline applies. These budgets start after the app validates the method and input. Redis commands are not retried, which leaves time for the MongoDB fallback.
 

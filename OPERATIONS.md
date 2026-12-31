@@ -30,6 +30,23 @@ The production Caddyfile returns 404 for `/readyz` because each request pings Mo
 
 If the app cannot reach MongoDB at startup, it logs a `reason` and exits. The reason is `authentication`, `dns`, `connection`, `timeout`, `invalid_configuration` or `unknown`. Raw driver errors are left out because they can contain the connection string.
 
+### The `longURL` index
+
+The app looks up each submitted URL before saving it. At startup it creates an index for that lookup if none exists, using whatever remains of `STARTUP_TIMEOUT` after connecting. It starts serving HTTP once that finishes.
+
+If this fails, the app logs `longURL index not confirmed; creating links may be slow` with a `reason`, then serves without the index. Redirects still work, but creating links gets slower as the collection grows and can return 503. The [index study](benchmarks/dione/longurl-index/README.md) has measurements.
+
+- **`timeout`:** MongoDB aborts the unfinished build, so restarting with the same limit may fail again. Raise `STARTUP_TIMEOUT` (up to `1m`) and recreate the app, or build the index by hand.
+- **Any other reason:** check for an existing index named `longURL_1` with different options, and that the app's MongoDB user can create indexes.
+
+To build it by hand, add your usual Compose arguments to this command. It is safe to repeat:
+
+```sh
+docker compose ... exec -T mongo sh -c 'mongosh --quiet --username "$MONGO_APP_USERNAME" --password "$MONGO_APP_PASSWORD" --authenticationDatabase "$MONGO_DB_NAME" "$MONGO_DB_NAME" --eval "db.urls.createIndex({longURL: 1})"'
+```
+
+It prints `longURL_1` when the index is ready.
+
 With the local stack running:
 
 ```sh
@@ -220,14 +237,15 @@ One app process stays up through both outages and both recoveries. The check rec
 
 | Phase | App process | What it establishes |
 | --- | --- | --- |
-| `baseline` | Original | Live/ready, cold miss/fill, warm hit, exact `Location` and native Redis value |
+| `baseline` | Original | Live/ready, `longURL` index created and used, cold miss/fill, warm hit, exact `Location` and native Redis value |
 | `redis_outage` | Original | Ready stays 200; a mapping created now redirects from MongoDB within 1s, with one get and one set failure |
 | `redis_recovery` | Original | That mapping misses, fills Redis with the exact destination, then hits |
 | `mongo_outage` | Original | Live 200, ready 503, cached redirect 308; cold redirect and creation return 503 with matching failure counters |
 | `mongo_recovery` | Original | Ready returns within 15s of MongoDB being healthy; a cold lookup and a creation succeed |
-| `redis_offline_startup` | New, started without Redis | Serves from MongoDB within 1s, then fills and hits once Redis starts |
+| `redis_offline_startup` | New, started without Redis | Serves from MongoDB within 1s, then fills and hits once Redis starts; the existing index is unchanged |
 | `required_mongo_startup` | New, started without MongoDB | Exits non-zero within the startup bound and logs the startup failure |
-| `restored_startup` | New | Mappings are read from MongoDB and the legacy access count is unchanged |
+| `restored_startup` | New, started without the `longURL` index | The index is created, mappings are read from MongoDB and the legacy access count is unchanged |
+| `index_failure_startup` | New, started with a conflicting index | Logs one warning, then still creates links and redirects |
 
 Every request must return a server-generated ID, and its logs must follow the [logging policy](#request-logs):
 
