@@ -239,6 +239,18 @@ def check_dependencies():
                 "private request data reached the app logs"
             return matched
 
+        def assert_longurl_index():
+            """The app's own lookup must use the index, not merely have one available."""
+            state = json.loads(mongo(
+                'const plan = appdb.urls.find({longURL: "https://example.com/absent"}).limit(1).explain("executionStats"); '
+                'print(JSON.stringify({indexes: appdb.urls.getIndexes().map((index) => index.key), '
+                'examined: Number(plan.executionStats.totalDocsExamined), plan: JSON.stringify(plan.queryPlanner.winningPlan)}))'))
+            assert state["indexes"] == [{"_id": 1}, {"longURL": 1}], f"unexpected indexes {state['indexes']}"
+            assert "IXSCAN" in state["plan"] and state["examined"] == 0, "longURL lookup does not use its index"
+
+        def index_warnings():
+            return [row for row in app_logs()[1] if row.get("msg", "").startswith("longURL index not confirmed")]
+
         def legacy_counts_unchanged():
             assert mongo('print(appdb.urls.findOne({_id:1}).accessCount)') == "7", "legacy access count changed"
             assert mongo('print(appdb.urls.countDocuments({_id: {$ne: 1}, accessCount: {$exists: true}}))') == "0", \
@@ -257,6 +269,7 @@ def check_dependencies():
                 request("/livez", 200)
                 request("/readyz", 200)
                 request("/metrics", 404)  # Metrics are not routed through Caddy.
+                assert_longurl_index()
                 code = create(first)
                 mongo('appdb.urls.updateOne({_id:1}, {$set:{accessCount:7}})')
                 before = metrics()
@@ -363,6 +376,8 @@ def check_dependencies():
                 evidence.current["app_process"] = started_offline
                 assert started_offline["container"] != original["container"], "app was not recreated"
                 request("/readyz", 200)
+                assert_longurl_index()  # A restart leaves the existing index alone.
+                assert not index_warnings(), "existing index caused a startup warning"
                 before = metrics()
                 request("/r/" + second_code, 308, second, failed=("redis get", "redis set"), budget=1)
                 fallback = metrics()
@@ -401,9 +416,11 @@ def check_dependencies():
             # Lifetime 4: persisted mappings, read from MongoDB rather than the cache.
             with evidence.phase("restored_startup", 4):
                 compose("up", "--no-deps", "-d", "--wait", "mongo")
+                mongo('appdb.urls.dropIndex("longURL_1")')  # Databases from older versions have no index.
                 compose("up", "--no-deps", "--force-recreate", "-d", "app")
                 wait_http()
                 evidence.current["app_process"] = running_process()
+                assert_longurl_index()
                 request("/livez", 200)
                 request("/readyz", 200)
                 redis("DEL", code, third_code)
@@ -412,9 +429,23 @@ def check_dependencies():
                 legacy_counts_unchanged()
                 log_count += check_safe_logs(4)
 
+            # Lifetime 5: a failed index build slows link creation but must not stop the app.
+            with evidence.phase("index_failure_startup", 5):
+                mongo('appdb.urls.dropIndex("longURL_1"); '
+                      'appdb.urls.createIndex({longURL: 1}, {name: "longURL_1", sparse: true})')
+                compose("up", "--no-deps", "--force-recreate", "-d", "app")
+                wait_http()
+                evidence.current["app_process"] = running_process()
+                assert len(index_warnings()) == 1, "conflicting index did not log exactly one warning"
+                request("/readyz", 200)
+                assert create(third) == third_code, "existing link was not reused"
+                request("/r/" + third_code, 308, third)
+                log_count += check_safe_logs(5)
+
             result = {"result": "PASS", "project": PROJECT, "correlated_logs": log_count,
                       "health_dependency_contract": True, "private_metrics_listener": True,
                       "optional_redis_startup": True, "required_mongo_startup_bounded": True,
+                      "longurl_index_created_and_used": True, "index_failure_keeps_serving": True,
                       "cache_recovery_without_app_restart": True, "mongo_recovery_without_app_restart": True,
                       "legacy_count_unchanged": True}
         except Exception as error:

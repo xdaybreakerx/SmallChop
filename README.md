@@ -61,6 +61,8 @@ In the [final comparison](benchmarks/dione/final/REPORT.md), all 24 runs complet
 
 Docker buffers log output to limit how long requests wait on a slow receiver. When the buffer fills, Docker drops messages, including warnings. In two tests with Redis down and a simulated stalled log receiver, all 60,002 redirects succeeded and about 48% of warnings were lost.
 
+A [separate study](benchmarks/dione/longurl-index/README.md) covers creating links. The duplicate-URL lookup had no index, so at 1,000,000 links, 97% of requests at 10 creates/s returned 503. With the index, none did, and one client's median fell from 130 ms to 0.47 ms.
+
 The [benchmark guide](benchmarks/README.md) explains how to run the load tests yourself.
 
 ## Tests

@@ -1,0 +1,101 @@
+[
+  {
+    "repetition": 1,
+    "stage": "E1",
+    "startup_timeout": "10s",
+    "index_before": false,
+    "seconds_to_first_200": 3.202,
+    "index_after": true,
+    "warnings": 0,
+    "create_ms": null,
+    "redirect_ms": null
+  },
+  {
+    "repetition": 1,
+    "stage": "E2",
+    "startup_timeout": "1s",
+    "index_before": false,
+    "seconds_to_first_200": 1.142,
+    "index_after": false,
+    "warnings": 1,
+    "create_ms": 1382.6,
+    "redirect_ms": 10.0
+  },
+  {
+    "repetition": 1,
+    "stage": "E3",
+    "startup_timeout": "10s",
+    "index_before": false,
+    "seconds_to_first_200": 3.227,
+    "index_after": true,
+    "warnings": 0,
+    "create_ms": null,
+    "redirect_ms": null
+  },
+  {
+    "repetition": 2,
+    "stage": "E1",
+    "startup_timeout": "10s",
+    "index_before": false,
+    "seconds_to_first_200": 3.489,
+    "index_after": true,
+    "warnings": 0,
+    "create_ms": null,
+    "redirect_ms": null
+  },
+  {
+    "repetition": 2,
+    "stage": "E2",
+    "startup_timeout": "1s",
+    "index_before": false,
+    "seconds_to_first_200": 1.138,
+    "index_after": false,
+    "warnings": 1,
+    "create_ms": 1217.3,
+    "redirect_ms": 11.5
+  },
+  {
+    "repetition": 2,
+    "stage": "E3",
+    "startup_timeout": "10s",
+    "index_before": false,
+    "seconds_to_first_200": 3.223,
+    "index_after": true,
+    "warnings": 0,
+    "create_ms": null,
+    "redirect_ms": null
+  },
+  {
+    "repetition": 3,
+    "stage": "E1",
+    "startup_timeout": "10s",
+    "index_before": false,
+    "seconds_to_first_200": 3.188,
+    "index_after": true,
+    "warnings": 0,
+    "create_ms": null,
+    "redirect_ms": null
+  },
+  {
+    "repetition": 3,
+    "stage": "E2",
+    "startup_timeout": "1s",
+    "index_before": false,
+    "seconds_to_first_200": 1.228,
+    "index_after": false,
+    "warnings": 1,
+    "create_ms": 1240.3,
+    "redirect_ms": 6.8
+  },
+  {
+    "repetition": 3,
+    "stage": "E3",
+    "startup_timeout": "10s",
+    "index_before": false,
+    "seconds_to_first_200": 3.231,
+    "index_after": true,
+    "warnings": 0,
+    "create_ms": null,
+    "redirect_ms": null
+  }
+]
